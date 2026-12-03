@@ -7,12 +7,14 @@ import json
 import re
 import tempfile
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
 import anyio
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.core.db.tenant import tenant_transaction
 from app.core.ids import new_object_id, new_uuid7
@@ -183,111 +185,145 @@ async def upload_document(
         object_id = new_object_id()
         version_id = new_uuid7()
 
-        # 3. Create UPLOADING database record with immutable unique key.
-        async with tenant_transaction(app_session_factory, tenant_id) as session:
-            if supplier_id is not None:
-                sup = await session.scalar(
-                    text(
-                        """
-                        SELECT id FROM suppliers
-                        WHERE tenant_id = :tid AND id = :sid AND deleted_at IS NULL
-                        FOR SHARE
-                        """
-                    ),
-                    {"tid": tenant_id, "sid": supplier_id},
-                )
-                if sup is None:
-                    raise HTTPException(status_code=404, detail="Supplier not found")
+        # 3. Create UPLOADING database record with immutable unique key and upload lease.
+        lease_until = datetime.now(UTC) + timedelta(minutes=15)
+        try:
+            async with tenant_transaction(app_session_factory, tenant_id) as session:
+                if supplier_id is not None:
+                    sup = await session.scalar(
+                        text(
+                            """
+                            SELECT id FROM suppliers
+                            WHERE tenant_id = :tid AND id = :sid AND deleted_at IS NULL
+                            FOR SHARE
+                            """
+                        ),
+                        {"tid": tenant_id, "sid": supplier_id},
+                    )
+                    if sup is None:
+                        raise HTTPException(status_code=404, detail="Supplier not found")
 
-            if document_id is None:
-                doc_id = new_uuid7()
-                version_number = 1
+                if document_id is None:
+                    doc_id = new_uuid7()
+                    version_number = 1
+                    await session.execute(
+                        text(
+                            """
+                            INSERT INTO documents (tenant_id, id, supplier_id, title, doc_type, created_by)
+                            VALUES (:tid, :id, :sid, :title, :doc_type, :actor)
+                            """
+                        ),
+                        {
+                            "tid": tenant_id,
+                            "id": doc_id,
+                            "sid": supplier_id,
+                            "title": (title or original_filename)[:255],
+                            "doc_type": doc_type,
+                            "actor": actor_user_id,
+                        },
+                    )
+                else:
+                    doc_id = document_id
+                    doc_exists = await session.scalar(
+                        text(
+                            """
+                            SELECT id FROM documents
+                            WHERE tenant_id = :tid AND id = :did AND deleted_at IS NULL
+                            FOR UPDATE
+                            """
+                        ),
+                        {"tid": tenant_id, "did": doc_id},
+                    )
+                    if doc_exists is None:
+                        raise HTTPException(status_code=404, detail="Document not found")
+                    max_ver = await session.scalar(
+                        text(
+                            """
+                            SELECT COALESCE(MAX(version_number), 0)
+                            FROM document_versions
+                            WHERE tenant_id = :tid AND document_id = :did
+                            """
+                        ),
+                        {"tid": tenant_id, "did": doc_id},
+                    )
+                    version_number = int(max_ver or 0) + 1
+
+                storage_key = f"tenants/{tenant_id}/raw/{doc_id}/v{version_number}/{object_id}"
+                dedup_count = int(
+                    await session.scalar(
+                        text(
+                            """
+                            SELECT COUNT(*) FROM document_versions
+                            WHERE tenant_id = :tid AND content_sha256 = :sha AND upload_status = 'ready'
+                            """
+                        ),
+                        {"tid": tenant_id, "sha": sha256_digest},
+                    )
+                    or 0
+                )
                 await session.execute(
                     text(
                         """
-                        INSERT INTO documents (tenant_id, id, supplier_id, title, doc_type, created_by)
-                        VALUES (:tid, :id, :sid, :title, :doc_type, :actor)
+                        INSERT INTO document_versions (
+                            tenant_id, id, document_id, version_number, object_id, storage_key,
+                            original_filename, declared_mime, detected_mime, byte_size,
+                            content_sha256, upload_status, upload_lease_until, idempotency_key, uploaded_by
+                        )
+                        VALUES (
+                            :tid, :vid, :did, :ver, :oid, :key,
+                            :fname, :decl_mime, :det_mime, :size,
+                            :sha, 'uploading', :lease_until, :ikey, :actor
+                        )
                         """
                     ),
                     {
                         "tid": tenant_id,
-                        "id": doc_id,
-                        "sid": supplier_id,
-                        "title": (title or original_filename)[:255],
-                        "doc_type": doc_type,
+                        "vid": version_id,
+                        "did": doc_id,
+                        "ver": version_number,
+                        "oid": object_id,
+                        "key": storage_key,
+                        "fname": original_filename,
+                        "decl_mime": file.content_type,
+                        "det_mime": detected_mime,
+                        "size": total_bytes,
+                        "sha": sha256_digest,
+                        "lease_until": lease_until,
+                        "ikey": idempotency_key,
                         "actor": actor_user_id,
                     },
                 )
-            else:
-                doc_id = document_id
-                doc_exists = await session.scalar(
-                    text(
-                        """
-                        SELECT id FROM documents
-                        WHERE tenant_id = :tid AND id = :did AND deleted_at IS NULL
-                        FOR UPDATE
-                        """
-                    ),
-                    {"tid": tenant_id, "did": doc_id},
-                )
-                if doc_exists is None:
-                    raise HTTPException(status_code=404, detail="Document not found")
-                max_ver = await session.scalar(
-                    text(
-                        """
-                        SELECT COALESCE(MAX(version_number), 0)
-                        FROM document_versions
-                        WHERE tenant_id = :tid AND document_id = :did
-                        """
-                    ),
-                    {"tid": tenant_id, "did": doc_id},
-                )
-                version_number = int(max_ver or 0) + 1
-
-            storage_key = f"tenants/{tenant_id}/raw/{doc_id}/v{version_number}/{object_id}"
-            dedup_count = int(
-                await session.scalar(
-                    text(
-                        """
-                        SELECT COUNT(*) FROM document_versions
-                        WHERE tenant_id = :tid AND content_sha256 = :sha AND upload_status = 'ready'
-                        """
-                    ),
-                    {"tid": tenant_id, "sha": sha256_digest},
-                )
-                or 0
-            )
-            await session.execute(
-                text(
-                    """
-                    INSERT INTO document_versions (
-                        tenant_id, id, document_id, version_number, object_id, storage_key,
-                        original_filename, declared_mime, detected_mime, byte_size,
-                        content_sha256, upload_status, idempotency_key, uploaded_by
-                    )
-                    VALUES (
-                        :tid, :vid, :did, :ver, :oid, :key,
-                        :fname, :decl_mime, :det_mime, :size,
-                        :sha, 'uploading', :ikey, :actor
-                    )
-                    """
-                ),
-                {
-                    "tid": tenant_id,
-                    "vid": version_id,
-                    "did": doc_id,
-                    "ver": version_number,
-                    "oid": object_id,
-                    "key": storage_key,
-                    "fname": original_filename,
-                    "decl_mime": file.content_type,
-                    "det_mime": detected_mime,
-                    "size": total_bytes,
-                    "sha": sha256_digest,
-                    "ikey": idempotency_key,
-                    "actor": actor_user_id,
-                },
-            )
+        except IntegrityError as exc:
+            # Concurrent idempotency key collision -> return committed version or 409 in-flight.
+            if idempotency_key:
+                async with tenant_transaction(app_session_factory, tenant_id) as session:
+                    existing = (
+                        await session.execute(
+                            text(
+                                """
+                                SELECT id, document_id, version_number, byte_size,
+                                       content_sha256, detected_mime, upload_status
+                                FROM document_versions
+                                WHERE tenant_id = :tid AND idempotency_key = :ikey
+                                LIMIT 1
+                                """
+                            ),
+                            {"tid": tenant_id, "ikey": idempotency_key},
+                        )
+                    ).mappings().one_or_none()
+                    if existing and existing["upload_status"] == "ready":
+                        return UploadDocumentResponse(
+                            document_id=existing["document_id"],
+                            version_id=existing["id"],
+                            version_number=existing["version_number"],
+                            byte_size=existing["byte_size"],
+                            content_sha256_hex=bytes(existing["content_sha256"]).hex(),
+                            detected_mime=existing["detected_mime"] or "application/octet-stream",
+                            upload_status=existing["upload_status"],
+                        )
+            raise HTTPException(
+                status_code=409, detail="Concurrent upload conflict for Idempotency-Key"
+            ) from exc
 
         # 4. Publish immutable bytes to StoragePort via bounded threadpool.
         def _publish_bytes():
@@ -463,11 +499,16 @@ async def list_documents(app_session_factory, *, tenant_id: UUID) -> list[Docume
         return items
 
 
+_TENANT_WIDE_DOC_ROLES = frozenset({"tenant_admin", "audit_manager"})
+
+
 async def resolve_download_target(
     app_session_factory,
     storage: StoragePort,
     *,
     tenant_id: UUID,
+    actor_user_id: UUID,
+    actor_role: str,
     document_id: UUID,
     version_id: UUID,
 ) -> dict:
@@ -477,7 +518,7 @@ async def resolve_download_target(
                 text(
                     """
                     SELECT dv.storage_key, dv.original_filename, dv.detected_mime,
-                           dv.byte_size, dv.content_sha256, dv.upload_status
+                           dv.byte_size, dv.content_sha256, dv.upload_status, dv.uploaded_by
                     FROM document_versions dv
                     JOIN documents d ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
                     WHERE dv.tenant_id = :tid
@@ -491,6 +532,28 @@ async def resolve_download_target(
         ).mappings().one_or_none()
         if row is None or row["upload_status"] != "ready":
             raise HTTPException(status_code=404, detail="Document version not found")
+
+        # Resource-level authorization (ADR-004, ADR-006):
+        # tenant_admin / audit_manager / uploader OR active project_membership + active project_document_versions link.
+        if actor_role not in _TENANT_WIDE_DOC_ROLES and row["uploaded_by"] != actor_user_id:
+            authorized = await session.scalar(
+                text(
+                    """
+                    SELECT 1
+                    FROM project_document_versions pdv
+                    JOIN project_memberships pm
+                      ON pm.tenant_id = pdv.tenant_id AND pm.project_id = pdv.project_id
+                    WHERE pdv.tenant_id = :tid
+                      AND pdv.document_version_id = :vid
+                      AND pdv.status = 'active'
+                      AND pm.user_id = :uid
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tenant_id, "vid": version_id, "uid": actor_user_id},
+            )
+            if not authorized:
+                raise HTTPException(status_code=403, detail="No authorization to access this document")
 
     try:
         actual_size = await anyio.to_thread.run_sync(storage.stat, row["storage_key"])

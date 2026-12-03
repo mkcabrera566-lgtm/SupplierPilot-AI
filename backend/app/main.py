@@ -5,12 +5,15 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.adapters.storage.s3 import build_storage_backend
+from app.core.body_limit import RequestBodyLimitMiddleware
 from app.core.config import Settings
 from app.core.db.engine import build_engine, build_session_factory
 from app.core.errors import install_error_handlers
 from app.core.readiness import ReadinessChecker
+from app.modules.audits.router import router as audits_router
 from app.modules.documents.router import router as documents_router
 from app.modules.iam.router import router as iam_router
+from app.modules.suppliers.router import router as suppliers_router
 
 
 def _load_settings() -> Settings:
@@ -59,6 +62,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 await app_engine.dispose()
 
     app = FastAPI(title="SupplierPilot AI", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(RequestBodyLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
@@ -74,7 +78,9 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     )
     install_error_handlers(app)
     app.include_router(iam_router)
+    app.include_router(suppliers_router)
     app.include_router(documents_router)
+    app.include_router(audits_router)
 
     @app.get("/health/live")
     def live():

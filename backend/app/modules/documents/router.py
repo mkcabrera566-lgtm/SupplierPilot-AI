@@ -83,6 +83,8 @@ async def get_document_content(
         factory,
         storage,
         tenant_id=principal.tenant_id,
+        actor_user_id=principal.user_id,
+        actor_role=principal.role,
         document_id=document_id,
         version_id=version_id,
     )

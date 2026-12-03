@@ -74,6 +74,20 @@ def test_ooxml_guard_blocks_zip_bomb_and_xxe(tmp_path: Path):
     with pytest.raises(DocumentValidationError, match="DTD/ENTITY"):
         validate_uploaded_file(xxe_path, "xxe.docx")
 
+    # Late-offset XXE / DTD declaration after >8KB comment padding MUST still be blocked by full-stream Expat
+    late_xxe_bytes = _make_ooxml_zip(
+        {
+            "[Content_Types].xml": b'<?xml version="1.0"?><!--'
+            + b"A" * 8192
+            + b'--><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><Types/>',
+            "word/document.xml": b"<w:document/>",
+        }
+    )
+    late_xxe_path = tmp_path / "late_xxe.docx"
+    late_xxe_path.write_bytes(late_xxe_bytes)
+    with pytest.raises(DocumentValidationError, match="DTD/ENTITY"):
+        validate_uploaded_file(late_xxe_path, "late_xxe.docx")
+
     # Valid minimal DOCX accepted
     good_docx = _make_ooxml_zip(
         {

@@ -19,3 +19,27 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.importlinter]
+root_package = "app"
+
+[[tool.importlinter.contracts]]
+name = "Core infrastructure must not depend on domain modules or adapters"
+type = "forbidden"
+source_modules = ["app.core"]
+forbidden_modules = ["app.modules", "app.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "Domain modules must not import concrete adapters directly"
+type = "forbidden"
+source_modules = ["app.modules"]
+forbidden_modules = ["app.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "Business domain modules remain decoupled across vertical boundaries"
+type = "independence"
+modules = [
+    "app.modules.suppliers",
+    "app.modules.documents",
+    "app.modules.audits",
+]

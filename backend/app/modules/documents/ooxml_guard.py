@@ -1,9 +1,10 @@
-"""Upload MIME, magic-byte, and OOXML ZIP-bomb / XXE security guard (ADR-004, ADR-005)."""
+"""Upload MIME, magic-byte, and full-stream Expat OOXML ZIP-bomb / XXE guard (ADR-004, ADR-005)."""
 
 from __future__ import annotations
 
 import zipfile
 from pathlib import Path
+from xml.parsers import expat
 
 ALLOWED_EXTENSIONS = {
     ".pdf": "application/pdf",
@@ -22,6 +23,22 @@ class DocumentValidationError(ValueError):
     pass
 
 
+def _create_safe_xml_parser() -> expat.XMLParserType:
+    parser = expat.ParserCreate()
+
+    def _forbid_dtd(*_args, **_kwargs):
+        raise DocumentValidationError("XML DTD/ENTITY declarations are forbidden")
+
+    def _forbid_external(*_args, **_kwargs):
+        raise DocumentValidationError("XML external entities are forbidden")
+
+    parser.StartDoctypeDeclHandler = _forbid_dtd
+    parser.EntityDeclHandler = _forbid_dtd
+    parser.UnparsedEntityDeclHandler = _forbid_dtd
+    parser.ExternalEntityRefHandler = _forbid_external
+    return parser
+
+
 def validate_uploaded_file(file_path: Path, original_filename: str) -> str:
     ext = Path(original_filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -35,7 +52,6 @@ def validate_uploaded_file(file_path: Path, original_filename: str) -> str:
             raise DocumentValidationError("File header does not match PDF signature")
         return ALLOWED_EXTENSIONS[ext]
 
-    # DOCX and XLSX are OOXML ZIP containers.
     if not header.startswith(b"PK\x03\x04"):
         raise DocumentValidationError("File header does not match OOXML ZIP signature")
 
@@ -74,15 +90,14 @@ def _validate_ooxml_archive(file_path: Path, ext: str) -> None:
             if norm.endswith(".bin") and "vbaproject" in norm:
                 raise DocumentValidationError("Macro-enabled OOXML files are rejected")
 
+            is_xml = norm.endswith((".xml", ".rels"))
+            xml_parser = _create_safe_xml_parser() if is_xml else None
             entry_bytes = 0
-            xml_sniff = b""
             with zf.open(info, "r") as member:
                 while True:
                     chunk = member.read(65536)
                     if not chunk:
                         break
-                    if len(xml_sniff) < 4096:
-                        xml_sniff += chunk[: 4096 - len(xml_sniff)]
                     entry_bytes += len(chunk)
                     total_uncompressed += len(chunk)
                     if entry_bytes > MAX_OOXML_SINGLE_ENTRY_BYTES:
@@ -90,12 +105,19 @@ def _validate_ooxml_archive(file_path: Path, ext: str) -> None:
                     if total_uncompressed > MAX_OOXML_TOTAL_UNCOMPRESSED_BYTES:
                         raise DocumentValidationError("OOXML archive exceeds total decompression limit")
                     if total_uncompressed / compressed_size > MAX_OOXML_COMPRESSION_RATIO:
-                        raise DocumentValidationError("OOXML archive compression ratio exceeds safety limit")
-
-            if norm.endswith((".xml", ".rels")):
-                upper = xml_sniff.upper()
-                if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
-                    raise DocumentValidationError("XML DTD/ENTITY declarations are forbidden")
+                        raise DocumentValidationError(
+                            "OOXML archive compression ratio exceeds safety limit"
+                        )
+                    if xml_parser is not None:
+                        try:
+                            xml_parser.Parse(chunk, False)
+                        except expat.ExpatError as exc:
+                            raise DocumentValidationError("Malformed XML inside OOXML archive") from exc
+                if xml_parser is not None:
+                    try:
+                        xml_parser.Parse(b"", True)
+                    except expat.ExpatError as exc:
+                        raise DocumentValidationError("Malformed XML inside OOXML archive") from exc
 
         if "[content_types].xml" not in seen_names:
             raise DocumentValidationError("Missing [Content_Types].xml in OOXML archive")
