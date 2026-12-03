@@ -25,9 +25,16 @@ def test_live_and_request_id(client):
 
 
 def test_ready_is_fail_closed(client):
-    response = client.get("/health/ready")
-    assert response.status_code == 503
-    assert response.headers["content-type"].startswith("application/problem+json")
+    orig_app_engine = client.app.state.app_engine
+    client.app.state.app_engine = None
+    client.app.state.readiness_checker._cached = None
+    try:
+        response = client.get("/health/ready")
+        assert response.status_code == 503
+        assert response.headers["content-type"].startswith("application/problem+json")
+    finally:
+        client.app.state.app_engine = orig_app_engine
+        client.app.state.readiness_checker._cached = None
 
 
 def test_not_found_problem(client):

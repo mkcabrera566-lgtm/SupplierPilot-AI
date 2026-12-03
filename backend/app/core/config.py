@@ -19,6 +19,26 @@ class Settings(BaseSettings):
     sp_auth_password: str = ""
     sp_app_password: str = ""
     allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    jwt_issuer: str = "supplierpilot-ai"
+    jwt_audience: str = "supplierpilot-api"
+    access_token_ttl_minutes: int = Field(default=15, ge=1, le=60)
+    refresh_token_ttl_days: int = Field(default=7, ge=1, le=30)
+
+    @property
+    def allowed_origins_list(self) -> list[str]:
+        return [origin.strip().rstrip("/") for origin in self.allowed_origins.split(",") if origin.strip()]
+
+    @property
+    def refresh_cookie_name(self) -> str:
+        return "sp_refresh" if self.deploy_mode == "local" else "__Host-sp_refresh"
+
+    @property
+    def csrf_cookie_name(self) -> str:
+        return "sp_csrf_sid" if self.deploy_mode == "local" else "__Host-sp_csrf_sid"
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.deploy_mode != "local"
 
     def _db_url(self, role: str, password: str) -> str:
         host = f"[{self.postgres_host}]" if ":" in self.postgres_host else self.postgres_host
@@ -39,6 +59,11 @@ class Settings(BaseSettings):
     redis_url: str = "redis://redis:6379/0"
     storage_backend: Literal["localfs", "s3"] = "localfs"
     storage_local_path: str = "/var/lib/supplierpilot/storage"
+    s3_endpoint_url: str | None = None
+    s3_bucket: str = "supplierpilot"
+    s3_region: str = "us-east-1"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
     llm_egress_policy: Literal["private_network_only", "allow_configured"] = "private_network_only"
     max_upload_size_mb: int = Field(default=50, gt=0)
     metrics_port: int = Field(default=9100, ge=1, le=65535)
