@@ -1,0 +1,21 @@
+-- Executed only for an empty data volume.
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sp_migrator') THEN CREATE ROLE sp_migrator; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sp_auth') THEN CREATE ROLE sp_auth; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sp_app') THEN CREATE ROLE sp_app; END IF;
+END $$;
+ALTER ROLE sp_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE sp_auth LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE sp_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE SCHEMA IF NOT EXISTS langgraph AUTHORIZATION sp_migrator;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA public TO sp_migrator;
+\getenv migrator_password SP_MIGRATOR_PASSWORD
+\getenv auth_password SP_AUTH_PASSWORD
+\getenv app_password SP_APP_PASSWORD
+SELECT format('ALTER ROLE sp_migrator PASSWORD %L', :'migrator_password') \gexec
+SELECT format('ALTER ROLE sp_auth PASSWORD %L', :'auth_password') \gexec
+SELECT format('ALTER ROLE sp_app PASSWORD %L', :'app_password') \gexec

@@ -29,3 +29,14 @@
 1. **Python Standardization**: Use `uv` with `requires-python = ">=3.12,<3.13"` to avoid WindowsApps stub issues and stay aligned with stable ecosystem wheels (`psycopg`, `pgvector`, `langgraph`, `celery`).
 2. **Docker Desktop**: Start Docker Desktop before running `docker compose up -d`; set memory limits in `docker-compose.yml` so the local stack fits safely within a 16 GB host.
 3. **Frontend Package Manager**: Use `npm` with `package-lock.json` so both Windows developers and Linux Docker builds work consistently without extra package-manager installation.
+4. **Mirror Configuration (Optional for CN Networks)**: Use `UV_DEFAULT_INDEX` (e.g., Tsinghua PyPI mirror) and `npm --registry=https://registry.npmmirror.com` for fast local dependency resolution when default PyPI/npm registries stall.
+
+## Phase 1 Verification Results (Observed 2026-12-03)
+
+| Verification Check | Command | Observed Result |
+|---|---|---|
+| Docker Compose Schema (Base + Dev + `app` + `s3` profiles) | `powershell -File infra/scripts/verify-dev.ps1` | **PASS** (`Compose and LF checks passed.`) |
+| Script / SQL / YAML / Dockerfile LF Enforcement | `infra/scripts/verify-dev.ps1` | **PASS** (Zero CRLF bytes in `.sh`, `.sql`, `.yml`, `Dockerfile`) |
+| Backend Python 3.12 Env + Unit Tests + Lint | `uv sync --extra dev`, `uv run pytest -v`, `uv run ruff check .` | **PASS** (CPython 3.12.9, 5/5 tests passed, Ruff clean) |
+| Frontend Node 24 Typecheck + Production Build | `npm install`, `npm run typecheck`, `npm run build` | **PASS** (`vue-tsc --noEmit` + `vite build` clean in 377ms) |
+| Live Docker Container Runtime (`docker compose up`) | `docker info` | **NOT RUN (Blocked by Host State)**: Docker Desktop daemon (`dockerDesktopLinuxEngine`) is currently stopped; start Docker Desktop before running `docker compose -f docker-compose.yml -f compose.dev.yml up -d`. |
