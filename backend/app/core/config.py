@@ -1,6 +1,7 @@
 import base64
 import binascii
 from typing import Literal
+from urllib.parse import quote
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,6 +12,30 @@ class Settings(BaseSettings):
     deploy_mode: Literal["local", "saas", "private"]
     jwt_secret: str
     encryption_master_key: str
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = 5432
+    postgres_db: str = "supplierpilot"
+    sp_migrator_password: str = ""
+    sp_auth_password: str = ""
+    sp_app_password: str = ""
+    allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    def _db_url(self, role: str, password: str) -> str:
+        host = f"[{self.postgres_host}]" if ":" in self.postgres_host else self.postgres_host
+        return f"postgresql+psycopg://{role}:{quote(password, safe='')}@{host}:{self.postgres_port}/{quote(self.postgres_db, safe='')}"
+
+    @property
+    def migrator_db_url(self) -> str:
+        return self._db_url("sp_migrator", self.sp_migrator_password)
+
+    @property
+    def auth_db_url(self) -> str:
+        return self._db_url("sp_auth", self.sp_auth_password)
+
+    @property
+    def app_db_url(self) -> str:
+        return self._db_url("sp_app", self.sp_app_password)
+
     redis_url: str = "redis://redis:6379/0"
     storage_backend: Literal["localfs", "s3"] = "localfs"
     storage_local_path: str = "/var/lib/supplierpilot/storage"

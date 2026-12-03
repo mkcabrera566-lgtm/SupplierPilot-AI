@@ -10,6 +10,8 @@ RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --no-create-home
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=10001:10001 app ./app
+COPY --chown=10001:10001 alembic ./alembic
+COPY --chown=10001:10001 alembic.ini ./alembic.ini
 USER 10001:10001
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

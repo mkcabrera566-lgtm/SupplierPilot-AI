@@ -2,12 +2,20 @@
 name = "supplierpilot-backend"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.34,<1", "pydantic>=2,<3", "pydantic-settings>=2,<3", "httpx>=0.28,<1"]
+dependencies = [
+  "fastapi>=0.115,<1", "uvicorn[standard]>=0.34,<1", "pydantic>=2,<3",
+  "pydantic-settings>=2,<3", "sqlalchemy[asyncio]>=2.0,<3", "psycopg[binary,pool]>=3.2,<4",
+  "alembic>=1.14,<2", "argon2-cffi>=23.1,<26", "pyjwt[crypto]>=2.10,<3",
+  "cryptography>=44,<47", "redis>=5.2,<6", "boto3>=1.36,<2",
+  "python-multipart>=0.0.20,<1", "httpx>=0.28,<1",
+]
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
+dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.9,<1", "import-linter>=2.1,<3"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

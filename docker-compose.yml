@@ -43,8 +43,15 @@ services:
     image: supplierpilot-backend:local
     build: ./backend
     restart: "no"
-    # Replace with advisory-locked alembic upgrade head once implemented.
-    command: ["python", "-c", "raise SystemExit('Alembic migration not implemented')"]
+    command: ["python", "-m", "app.core.db.migrate"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-supplierpilot}
+      SP_MIGRATOR_PASSWORD: ${SP_MIGRATOR_PASSWORD:-replace-migrator-password}
+      DEPLOY_MODE: ${DEPLOY_MODE:-local}
+      JWT_SECRET: ${JWT_SECRET:-replace-with-at-least-32-random-bytes}
+      ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:-replace-with-base64-encoded-32-byte-key}
     depends_on:
       postgres: {condition: service_healthy}
   api:
@@ -52,6 +59,12 @@ services:
     image: supplierpilot-backend:local
     build: ./backend
     environment: &app_environment
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-supplierpilot}
+      SP_AUTH_PASSWORD: ${SP_AUTH_PASSWORD:-replace-auth-password}
+      SP_APP_PASSWORD: ${SP_APP_PASSWORD:-replace-app-password}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       DEPLOY_MODE: ${DEPLOY_MODE:-local}
       JWT_SECRET: ${JWT_SECRET:-replace-with-at-least-32-random-bytes}
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:-replace-with-base64-encoded-32-byte-key}
