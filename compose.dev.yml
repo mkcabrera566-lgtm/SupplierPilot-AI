@@ -12,7 +12,7 @@ services:
     mem_limit: 384m
   worker:
     mem_limit: 512m
-  beat:
+  scheduler:
     mem_limit: 192m
   web:
     ports: ["127.0.0.1:5173:8080"]

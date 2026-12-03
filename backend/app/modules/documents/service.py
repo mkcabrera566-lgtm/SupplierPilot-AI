@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -25,8 +26,13 @@ from app.modules.documents.ports.storage import (
     StoragePort,
 )
 from app.modules.documents.schemas import (
+    DocumentDetailResponse,
     DocumentItem,
+    DocumentParseSummary,
     DocumentVersionItem,
+    ParsedChunkView,
+    ParsedStructureResponse,
+    ReparseResponse,
     UploadDocumentResponse,
 )
 
@@ -335,10 +341,9 @@ async def upload_document(
         except StoragePayloadTooLargeError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
 
-        # 5. Atomically transition UPLOADING -> READY + create background_job + Outbox + audit_events.
+        # 5. Atomically transition UPLOADING -> READY + enqueue pending_admission job (DRR scheduler emits Outbox per ADR-008).
         job_id = new_uuid7()
         step_id = new_uuid7()
-        outbox_id = new_uuid7()
         async with tenant_transaction(app_session_factory, tenant_id) as session:
             await session.execute(
                 text(
@@ -357,7 +362,7 @@ async def upload_document(
                         tenant_id, id, job_type, resource_pool, resource_id, status, progress_pct, stage
                     )
                     VALUES (
-                        :tid, :jid, 'document_parse', 'parsing', :vid, 'pending_admission', 0, 'queued'
+                        :tid, :jid, 'document_parse', 'parsing', :vid, 'pending_admission', 0, 'pending_admission'
                     )
                     """
                 ),
@@ -379,25 +384,6 @@ async def upload_document(
                     "sid": step_id,
                     "jid": job_id,
                     "payload": json.dumps({"document_version_id": str(version_id)}),
-                },
-            )
-            await session.execute(
-                text(
-                    """
-                    INSERT INTO outbox_events (
-                        tenant_id, id, event_type, target_queue, payload_json, status
-                    )
-                    VALUES (
-                        :tid, :oid, 'document.parse_requested', 'parsing', CAST(:payload AS jsonb), 'pending'
-                    )
-                    """
-                ),
-                {
-                    "tid": tenant_id,
-                    "oid": outbox_id,
-                    "payload": json.dumps(
-                        {"job_id": str(job_id), "step_id": str(step_id), "version_id": str(version_id)}
-                    ),
                 },
             )
             await session.execute(
@@ -454,7 +440,9 @@ async def list_documents(app_session_factory, *, tenant_id: UUID) -> list[Docume
                     """
                     SELECT d.id, d.supplier_id, d.title, d.doc_type, d.legal_hold, d.created_at,
                            v.id AS v_id, v.version_number, v.original_filename, v.detected_mime,
-                           v.byte_size, v.content_sha256, v.upload_status, v.created_at AS v_created_at
+                           v.byte_size, v.content_sha256, v.upload_status, v.created_at AS v_created_at,
+                           p.id AS parse_id, p.parse_status, p.page_count,
+                           j.id AS job_id, j.status AS job_status
                     FROM documents d
                     LEFT JOIN LATERAL (
                         SELECT * FROM document_versions dv
@@ -462,6 +450,22 @@ async def list_documents(app_session_factory, *, tenant_id: UUID) -> list[Docume
                         ORDER BY dv.version_number DESC
                         LIMIT 1
                     ) v ON true
+                    LEFT JOIN LATERAL (
+                        SELECT id, parse_status, page_count
+                        FROM document_parses dp
+                        WHERE dp.tenant_id = d.tenant_id AND dp.document_version_id = v.id
+                        ORDER BY dp.created_at DESC
+                        LIMIT 1
+                    ) p ON v.id IS NOT NULL
+                    LEFT JOIN LATERAL (
+                        SELECT id, status
+                        FROM background_jobs bj
+                        WHERE bj.tenant_id = d.tenant_id
+                          AND bj.job_type = 'document_parse'
+                          AND bj.resource_id = v.id
+                        ORDER BY bj.created_at DESC
+                        LIMIT 1
+                    ) j ON v.id IS NOT NULL
                     WHERE d.tenant_id = :tid AND d.deleted_at IS NULL
                     ORDER BY d.created_at DESC
                     LIMIT 100
@@ -484,6 +488,11 @@ async def list_documents(app_session_factory, *, tenant_id: UUID) -> list[Docume
                     content_sha256_hex=bytes(row["content_sha256"]).hex(),
                     upload_status=row["upload_status"],
                     created_at=row["v_created_at"],
+                    latest_parse_status=row["parse_status"],
+                    latest_parse_id=row["parse_id"],
+                    page_count=row["page_count"],
+                    latest_job_id=row["job_id"],
+                    latest_job_status=row["job_status"],
                 )
             items.append(
                 DocumentItem(
@@ -497,6 +506,416 @@ async def list_documents(app_session_factory, *, tenant_id: UUID) -> list[Docume
                 )
             )
         return items
+
+
+async def _verify_version_access(
+    session,
+    *,
+    tenant_id: UUID,
+    version_id: UUID,
+    uploaded_by: UUID | None,
+    actor_user_id: UUID,
+    actor_role: str,
+) -> None:
+    if actor_role in _TENANT_WIDE_DOC_ROLES or uploaded_by == actor_user_id:
+        return
+    authorized = await session.scalar(
+        text(
+            """
+            SELECT 1
+            FROM project_document_versions pdv
+            JOIN project_memberships pm
+              ON pm.tenant_id = pdv.tenant_id AND pm.project_id = pdv.project_id
+            WHERE pdv.tenant_id = :tid
+              AND pdv.document_version_id = :vid
+              AND pdv.status = 'active'
+              AND pm.user_id = :uid
+            LIMIT 1
+            """
+        ),
+        {"tid": tenant_id, "vid": version_id, "uid": actor_user_id},
+    )
+    if not authorized:
+        raise HTTPException(status_code=403, detail="No authorization to access this document")
+
+
+async def get_document_detail(
+    app_session_factory,
+    *,
+    tenant_id: UUID,
+    document_id: UUID,
+    actor_user_id: UUID,
+    actor_role: str,
+) -> DocumentDetailResponse:
+    async with tenant_transaction(app_session_factory, tenant_id) as session:
+        doc = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, supplier_id, title, doc_type, legal_hold, created_by, created_at
+                    FROM documents
+                    WHERE tenant_id = :tid AND id = :did AND deleted_at IS NULL
+                    """
+                ),
+                {"tid": tenant_id, "did": document_id},
+            )
+        ).mappings().one_or_none()
+        if doc is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+
+        ver_rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT dv.id, dv.document_id, dv.version_number, dv.original_filename,
+                           dv.detected_mime, dv.byte_size, dv.content_sha256, dv.upload_status,
+                           dv.uploaded_by, dv.created_at,
+                           p.id AS parse_id, p.parse_status, p.page_count,
+                           j.id AS job_id, j.status AS job_status
+                    FROM document_versions dv
+                    LEFT JOIN LATERAL (
+                        SELECT id, parse_status, page_count
+                        FROM document_parses dp
+                        WHERE dp.tenant_id = dv.tenant_id AND dp.document_version_id = dv.id
+                        ORDER BY dp.created_at DESC
+                        LIMIT 1
+                    ) p ON true
+                    LEFT JOIN LATERAL (
+                        SELECT id, status
+                        FROM background_jobs bj
+                        WHERE bj.tenant_id = dv.tenant_id
+                          AND bj.job_type = 'document_parse'
+                          AND bj.resource_id = dv.id
+                        ORDER BY bj.created_at DESC
+                        LIMIT 1
+                    ) j ON true
+                    WHERE dv.tenant_id = :tid AND dv.document_id = :did
+                    ORDER BY dv.version_number DESC
+                    """
+                ),
+                {"tid": tenant_id, "did": document_id},
+            )
+        ).mappings().all()
+
+        if actor_role not in _TENANT_WIDE_DOC_ROLES and doc["created_by"] != actor_user_id:
+            if not ver_rows:
+                raise HTTPException(status_code=403, detail="No authorization to access this document")
+            allowed_any = False
+            for vr in ver_rows:
+                try:
+                    await _verify_version_access(
+                        session,
+                        tenant_id=tenant_id,
+                        version_id=vr["id"],
+                        uploaded_by=vr["uploaded_by"],
+                        actor_user_id=actor_user_id,
+                        actor_role=actor_role,
+                    )
+                    allowed_any = True
+                    break
+                except HTTPException:
+                    continue
+            if not allowed_any:
+                raise HTTPException(status_code=403, detail="No authorization to access this document")
+
+        versions = [
+            DocumentVersionItem(
+                id=vr["id"],
+                document_id=vr["document_id"],
+                version_number=vr["version_number"],
+                original_filename=vr["original_filename"],
+                detected_mime=vr["detected_mime"],
+                byte_size=vr["byte_size"],
+                content_sha256_hex=bytes(vr["content_sha256"]).hex(),
+                upload_status=vr["upload_status"],
+                created_at=vr["created_at"],
+                latest_parse_status=vr["parse_status"],
+                latest_parse_id=vr["parse_id"],
+                page_count=vr["page_count"],
+                latest_job_id=vr["job_id"],
+                latest_job_status=vr["job_status"],
+            )
+            for vr in ver_rows
+        ]
+
+        parse_rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT dp.id, dp.parser_name, dp.parser_version, dp.ocr_model_version,
+                           dp.parse_status, dp.page_count, dp.warnings_json,
+                           dp.created_at, dp.completed_at,
+                           (SELECT COUNT(*) FROM document_chunks dc
+                            WHERE dc.tenant_id = dp.tenant_id AND dc.parse_id = dp.id) AS chunk_count
+                    FROM document_parses dp
+                    JOIN document_versions dv
+                      ON dv.tenant_id = dp.tenant_id AND dv.id = dp.document_version_id
+                    WHERE dp.tenant_id = :tid AND dv.document_id = :did
+                    ORDER BY dp.created_at DESC
+                    LIMIT 20
+                    """
+                ),
+                {"tid": tenant_id, "did": document_id},
+            )
+        ).mappings().all()
+
+        parses = [
+            DocumentParseSummary(
+                parse_id=pr["id"],
+                parser_name=str(pr["parser_name"]),
+                parser_version=str(pr["parser_version"]),
+                ocr_model_version=pr["ocr_model_version"],
+                parse_status=str(pr["parse_status"]),
+                page_count=int(pr["page_count"] or 0),
+                chunk_count=int(pr["chunk_count"] or 0),
+                warnings=list(pr["warnings_json"] or []),
+                created_at=pr["created_at"],
+                completed_at=pr["completed_at"],
+            )
+            for pr in parse_rows
+        ]
+
+        return DocumentDetailResponse(
+            id=doc["id"],
+            supplier_id=doc["supplier_id"],
+            title=str(doc["title"]),
+            doc_type=doc["doc_type"],
+            legal_hold=bool(doc["legal_hold"]),
+            created_at=doc["created_at"],
+            versions=versions,
+            parses=parses,
+        )
+
+
+async def get_parsed_structure(
+    app_session_factory,
+    storage: StoragePort,
+    *,
+    tenant_id: UUID,
+    document_id: UUID,
+    version_id: UUID,
+    actor_user_id: UUID,
+    actor_role: str,
+) -> ParsedStructureResponse:
+    derived_ast_key: str | None = None
+    async with tenant_transaction(app_session_factory, tenant_id) as session:
+        dv = (
+            await session.execute(
+                text(
+                    """
+                    SELECT dv.id, dv.uploaded_by, dv.upload_status
+                    FROM document_versions dv
+                    JOIN documents d ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
+                    WHERE dv.tenant_id = :tid AND dv.document_id = :did
+                      AND dv.id = :vid AND d.deleted_at IS NULL
+                    """
+                ),
+                {"tid": tenant_id, "did": document_id, "vid": version_id},
+            )
+        ).mappings().one_or_none()
+        if dv is None or dv["upload_status"] != "ready":
+            raise HTTPException(status_code=404, detail="Document version not found")
+
+        await _verify_version_access(
+            session,
+            tenant_id=tenant_id,
+            version_id=version_id,
+            uploaded_by=dv["uploaded_by"],
+            actor_user_id=actor_user_id,
+            actor_role=actor_role,
+        )
+
+        dp = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, parser_name, parser_version, ocr_model_version,
+                           parse_status, page_count, derived_ast_key, warnings_json
+                    FROM document_parses
+                    WHERE tenant_id = :tid AND document_version_id = :vid
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tenant_id, "vid": version_id},
+            )
+        ).mappings().one_or_none()
+
+        if dp is None:
+            return ParsedStructureResponse(
+                document_id=document_id,
+                version_id=version_id,
+                parse_status="pending",
+            )
+
+        derived_ast_key = dp["derived_ast_key"]
+        chunk_rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, parent_chunk_id, ordinal, node_type, content, provenance_json, ocr_confidence
+                    FROM document_chunks
+                    WHERE tenant_id = :tid AND parse_id = :pid
+                    ORDER BY ordinal ASC
+                    LIMIT 500
+                    """
+                ),
+                {"tid": tenant_id, "pid": dp["id"]},
+            )
+        ).mappings().all()
+
+        chunks = [
+            ParsedChunkView(
+                chunk_id=r["id"],
+                parent_chunk_id=r["parent_chunk_id"],
+                ordinal=int(r["ordinal"]),
+                node_type=str(r["node_type"]),
+                content=str(r["content"]),
+                provenance=dict(r["provenance_json"] or {}),
+                ocr_confidence=float(r["ocr_confidence"]) if r["ocr_confidence"] is not None else None,
+            )
+            for r in chunk_rows
+        ]
+        dp_dict = dict(dp)
+
+    pages: list[dict] = []
+    tables: list[dict] = []
+    if derived_ast_key:
+        with contextlib.suppress(Exception):
+            def _read_ast() -> dict:
+                ast_size = storage.stat(derived_ast_key)
+                if ast_size <= 0:
+                    return {}
+                stream = storage.open_range_stream(derived_ast_key, start=0, end=ast_size - 1)
+                try:
+                    raw = b"".join(stream)
+                finally:
+                    close_fn = getattr(stream, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                return json.loads(raw.decode("utf-8"))
+
+            ast = await anyio.to_thread.run_sync(_read_ast)
+            pages = list(ast.get("pages") or [])
+            tables = list(ast.get("tables") or [])
+
+    return ParsedStructureResponse(
+        document_id=document_id,
+        version_id=version_id,
+        parse_id=dp_dict["id"],
+        parse_status=str(dp_dict["parse_status"]),
+        parser_name=str(dp_dict["parser_name"]),
+        parser_version=str(dp_dict["parser_version"]),
+        ocr_model_version=dp_dict["ocr_model_version"],
+        page_count=int(dp_dict["page_count"] or 0),
+        warnings=list(dp_dict["warnings_json"] or []),
+        pages=pages,
+        tables=tables,
+        chunks=chunks,
+    )
+
+
+async def reparse_document_version(
+    app_session_factory,
+    *,
+    tenant_id: UUID,
+    document_id: UUID,
+    version_id: UUID,
+    actor_user_id: UUID,
+    actor_role: str,
+    request_id: str | None,
+) -> ReparseResponse:
+    """Trigger a new immutable parse_version without mutating historical parses or citations (ADR-005/006)."""
+    job_id = new_uuid7()
+    step_id = new_uuid7()
+    async with tenant_transaction(app_session_factory, tenant_id) as session:
+        dv = (
+            await session.execute(
+                text(
+                    """
+                    SELECT dv.id, dv.uploaded_by, dv.upload_status
+                    FROM document_versions dv
+                    JOIN documents d ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
+                    WHERE dv.tenant_id = :tid AND dv.document_id = :did
+                      AND dv.id = :vid AND d.deleted_at IS NULL
+                    FOR SHARE
+                    """
+                ),
+                {"tid": tenant_id, "did": document_id, "vid": version_id},
+            )
+        ).mappings().one_or_none()
+        if dv is None or dv["upload_status"] != "ready":
+            raise HTTPException(status_code=404, detail="Document version not found")
+
+        await _verify_version_access(
+            session,
+            tenant_id=tenant_id,
+            version_id=version_id,
+            uploaded_by=dv["uploaded_by"],
+            actor_user_id=actor_user_id,
+            actor_role=actor_role,
+        )
+
+        await session.execute(
+            text(
+                """
+                INSERT INTO background_jobs (
+                    tenant_id, id, job_type, resource_pool, resource_id, status, progress_pct, stage
+                )
+                VALUES (
+                    :tid, :jid, 'document_parse', 'parsing', :vid, 'pending_admission', 0, 'pending_admission'
+                )
+                """
+            ),
+            {"tid": tenant_id, "jid": job_id, "vid": version_id},
+        )
+        await session.execute(
+            text(
+                """
+                INSERT INTO job_steps (
+                    tenant_id, id, job_id, step_key, status, payload_json
+                )
+                VALUES (
+                    :tid, :sid, :jid, 'parse_document', 'queued', CAST(:payload AS jsonb)
+                )
+                """
+            ),
+            {
+                "tid": tenant_id,
+                "sid": step_id,
+                "jid": job_id,
+                "payload": json.dumps({"document_version_id": str(version_id), "reparse": True}),
+            },
+        )
+        await session.execute(
+            text(
+                """
+                INSERT INTO audit_events (
+                    occurred_at, id, tenant_id, actor_type, actor_id,
+                    action, target_type, target_id, request_id, payload_json
+                )
+                VALUES (
+                    now(), :id, :tid, 'user', :actor,
+                    'document.reparse_requested', 'document_version', :vid, :req_id, CAST(:payload AS jsonb)
+                )
+                """
+            ),
+            {
+                "id": new_uuid7(),
+                "tid": tenant_id,
+                "actor": actor_user_id,
+                "vid": version_id,
+                "req_id": request_id,
+                "payload": json.dumps({"job_id": str(job_id)}),
+            },
+        )
+
+    return ReparseResponse(
+        document_id=document_id,
+        version_id=version_id,
+        job_id=job_id,
+        status="pending_admission",
+    )
 
 
 _TENANT_WIDE_DOC_ROLES = frozenset({"tenant_admin", "audit_manager"})

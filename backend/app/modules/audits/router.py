@@ -13,6 +13,8 @@ from app.modules.audits.schemas import (
     AuditProjectItem,
     AuditTemplateCreateRequest,
     AuditTemplateItem,
+    ProjectMemberResponse,
+    ProjectMemberUpsertRequest,
 )
 from app.modules.audits.service import (
     attach_document_version,
@@ -22,6 +24,7 @@ from app.modules.audits.service import (
     list_projects,
     list_templates,
     revoke_document_version,
+    upsert_project_member,
 )
 from app.modules.iam.dependencies import CurrentPrincipal, get_current_principal, require_roles
 
@@ -140,3 +143,20 @@ async def revoke_doc_route(
         request_id=getattr(request.state, "request_id", None),
     )
     return Response(status_code=204)
+
+
+@router.put("/api/v1/projects/{project_id}/members", response_model=ProjectMemberResponse)
+async def upsert_member_route(
+    project_id: UUID,
+    payload: ProjectMemberUpsertRequest,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_MANAGER],
+):
+    return await upsert_project_member(
+        _factory(request),
+        tenant_id=principal.tenant_id,
+        project_id=project_id,
+        actor_user_id=principal.user_id,
+        payload=payload,
+        request_id=getattr(request.state, "request_id", None),
+    )

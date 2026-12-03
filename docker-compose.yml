@@ -16,6 +16,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks: ["default", "internal_only"]
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
@@ -25,6 +26,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks: ["default", "internal_only"]
   minio:
     image: minio/minio:latest
     profiles: ["s3"]
@@ -94,23 +96,37 @@ services:
     profiles: ["app"]
     image: supplierpilot-backend:local
     build: ./backend
-    environment: *app_environment
-    command: ["celery", "-A", "app.celery_app", "worker", "--loglevel=info"]
+    environment:
+      <<: *app_environment
+      ORT_INTRA_OP_NUM_THREADS: "2"
+      ORT_INTER_OP_NUM_THREADS: "1"
+    command: ["celery", "-A", "app.worker.tasks:celery_app", "worker", "-Q", "parsing,indexing,default", "--concurrency=1", "--loglevel=info"]
     depends_on: *app_dependencies
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,noexec,nosuid
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    networks: ["internal_only"]
     volumes: ["storage_data:/var/lib/supplierpilot/storage"]
-  beat:
+  scheduler:
     profiles: ["app"]
     image: supplierpilot-backend:local
     build: ./backend
     environment: *app_environment
-    command: ["celery", "-A", "app.celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
+    command: ["python", "-m", "app.worker.runner", "--dispatch-mode=celery"]
     depends_on: *app_dependencies
+    networks: ["internal_only"]
   web:
     profiles: ["app"]
     build: ./frontend
     depends_on:
       api: {condition: service_healthy}
     volumes: ["./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro"]
+networks:
+  internal_only:
+    internal: true
 volumes:
   pg_data:
   redis_data:

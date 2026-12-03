@@ -10,6 +10,7 @@ ALLOWED_EXTENSIONS = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
 }
 
 MAX_OOXML_ENTRIES = 2000
@@ -52,14 +53,19 @@ def validate_uploaded_file(file_path: Path, original_filename: str) -> str:
             raise DocumentValidationError("File header does not match PDF signature")
         return ALLOWED_EXTENSIONS[ext]
 
+    if ext == ".xls":
+        if not header.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+            raise DocumentValidationError("File header does not match legacy XLS OLE2 signature")
+        return ALLOWED_EXTENSIONS[ext]
+
     if not header.startswith(b"PK\x03\x04"):
         raise DocumentValidationError("File header does not match OOXML ZIP signature")
 
-    _validate_ooxml_archive(file_path, ext)
+    validate_ooxml_archive(file_path, ext)
     return ALLOWED_EXTENSIONS[ext]
 
 
-def _validate_ooxml_archive(file_path: Path, ext: str) -> None:
+def validate_ooxml_archive(file_path: Path, ext: str) -> None:
     compressed_size = max(file_path.stat().st_size, 1)
     try:
         zf = zipfile.ZipFile(file_path, "r")

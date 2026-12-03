@@ -22,6 +22,11 @@ TABLES = (
     "background_jobs",
     "job_steps",
     "outbox_events",
+    "document_parses",
+    "document_chunks",
+    "document_identifiers",
+    "chunk_embeddings",
+    "tenant_admission_quotas",
 )
 
 

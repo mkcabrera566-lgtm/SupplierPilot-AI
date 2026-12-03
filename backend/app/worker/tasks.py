@@ -1,0 +1,53 @@
+"""Celery 5 task bindings executing the fenced document parse pipeline (ADR-008)."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import sys
+from pathlib import Path
+from uuid import UUID
+
+from app.adapters.storage.s3 import build_storage_backend
+from app.core.config import Settings
+from app.core.db.engine import build_engine, build_session_factory
+from app.core.queue.celery_app import celery_app
+from app.worker.pipeline import execute_parse_step
+
+
+def _load_worker_settings() -> Settings:
+    root_env = Path(__file__).resolve().parents[3] / ".env"
+    if root_env.exists():
+        return Settings(_env_file=root_env)
+    return Settings()
+
+
+def _run_async(coro):
+    if sys.platform == "win32":
+        return asyncio.run(coro, loop_factory=asyncio.SelectorEventLoop)
+    return asyncio.run(coro)
+
+
+@celery_app.task(name="supplierpilot.parse_document", bind=True)
+def parse_document_task(self, tenant_id: str, step_id: str) -> dict:
+    """Celery task entrypoint for `parsing` queue."""
+    settings = _load_worker_settings()
+    lease_owner = f"celery:{socket.gethostname()}:{self.request.id or 'local'}"
+
+    async def _run() -> dict:
+        engine = build_engine(settings.app_db_url, pool_size=2, max_overflow=2)
+        factory = build_session_factory(engine)
+        storage = build_storage_backend(settings)
+        try:
+            return await execute_parse_step(
+                factory,
+                storage,
+                tenant_id=UUID(tenant_id),
+                step_id=UUID(step_id),
+                lease_owner=lease_owner,
+                redis_url=settings.redis_url,
+            )
+        finally:
+            await engine.dispose()
+
+    return _run_async(_run())

@@ -16,6 +16,7 @@ COMPATIBLE_ALEMBIC_REVISIONS = frozenset(
         "0002_m1_anonymous_csrf_sessions",
         "0003_m1_readiness_alembic_read",
         "0004_m1_upload_idempotency",
+        "0005_m2_parsing_rag_queue",
     }
 )
 

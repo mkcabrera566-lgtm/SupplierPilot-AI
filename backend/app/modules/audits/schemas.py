@@ -88,3 +88,15 @@ class AuditProjectItem(BaseModel):
 class AuditProjectDetail(AuditProjectItem):
     checklist_items: list[ChecklistItemResponse]
     linked_documents: list[LinkedDocumentVersionResponse]
+
+
+class ProjectMemberUpsertRequest(BaseModel):
+    user_id: UUID
+    project_role: Literal["manager", "auditor", "reviewer", "viewer"]
+
+
+class ProjectMemberResponse(BaseModel):
+    project_id: UUID
+    user_id: UUID
+    project_role: str
+    granted_at: datetime

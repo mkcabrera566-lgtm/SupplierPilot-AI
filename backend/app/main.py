@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.adapters.embeddings.local_hash_embedding import LocalDeterministicEmbeddingAdapter
 from app.adapters.storage.s3 import build_storage_backend
 from app.core.body_limit import RequestBodyLimitMiddleware
 from app.core.config import Settings
@@ -13,6 +14,8 @@ from app.core.readiness import ReadinessChecker
 from app.modules.audits.router import router as audits_router
 from app.modules.documents.router import router as documents_router
 from app.modules.iam.router import router as iam_router
+from app.modules.jobs.router import router as jobs_router
+from app.modules.rag.router import router as rag_router
 from app.modules.suppliers.router import router as suppliers_router
 
 
@@ -37,6 +40,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         app.state.settings = settings
         app.state.readiness_checker = ReadinessChecker(ttl_seconds=5.0)
         app.state.storage = build_storage_backend(settings)
+        app.state.embedding_port = LocalDeterministicEmbeddingAdapter()
+        app.state.reranker_port = None
         auth_engine = None
         app_engine = None
         if settings.sp_auth_password:
@@ -81,6 +86,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(suppliers_router)
     app.include_router(documents_router)
     app.include_router(audits_router)
+    app.include_router(rag_router)
+    app.include_router(jobs_router)
 
     @app.get("/health/live")
     def live():
@@ -101,7 +108,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/meta")
     def meta():
-        return {"name": "SupplierPilot AI", "phase": "m1"}
+        return {"name": "SupplierPilot AI", "phase": "m2"}
 
     return app
 

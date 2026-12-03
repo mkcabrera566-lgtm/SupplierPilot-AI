@@ -1,7 +1,8 @@
 /**
- * Typed HTTP client with memory-only Access JWT, CSRF token management,
- * and single-flight 401 refresh (ADR-010, ADR-011).
+ * Typed HTTP + SSE client with memory-only Access JWT, CSRF token management,
+ * single-flight 401 refresh, and @microsoft/fetch-event-source streaming (ADR-010, ADR-011).
  */
+import { fetchEventSource } from '@microsoft/fetch-event-source'
 import type { components } from './schema'
 
 export type Principal = components['schemas']['PrincipalResponse']
@@ -10,6 +11,13 @@ export type SupplierItem = components['schemas']['SupplierItem']
 export type AuditProjectItem = components['schemas']['AuditProjectItem']
 export type AuditProjectDetail = components['schemas']['AuditProjectDetail']
 export type DocumentItem = components['schemas']['DocumentItem']
+export type DocumentDetailResponse = components['schemas']['DocumentDetailResponse']
+export type ParsedStructureResponse = components['schemas']['ParsedStructureResponse']
+export type HybridSearchRequest = components['schemas']['HybridSearchRequest']
+export type HybridSearchResponse = components['schemas']['HybridSearchResponse']
+export type SearchHitItem = components['schemas']['SearchHitItem']
+export type JobStatusResponse = components['schemas']['JobStatusResponse']
+export type UploadDocumentResponse = components['schemas']['UploadDocumentResponse']
 
 export interface ProblemDetails {
   type?: string
@@ -129,4 +137,100 @@ export async function apiFetch<T>(
     return undefined as T
   }
   return (await resp.json()) as T
+}
+
+export async function apiFetchBinary(
+  path: string,
+  retryOn401 = true,
+): Promise<{ data: ArrayBuffer; contentType: string }> {
+  const headers = new Headers()
+  if (accessToken) {
+    headers.set('Authorization', `Bearer ${accessToken}`)
+  }
+  const resp = await fetch(path, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  })
+  if (resp.status === 401 && retryOn401) {
+    const refreshed = await refreshAccessToken()
+    if (refreshed) {
+      return apiFetchBinary(path, false)
+    }
+  }
+  if (!resp.ok) {
+    throw await parseError(resp)
+  }
+  return {
+    data: await resp.arrayBuffer(),
+    contentType: resp.headers.get('content-type') || 'application/octet-stream',
+  }
+}
+
+export interface JobStreamEvent {
+  event: string
+  job_id: string
+  status: string
+  progress_pct: number
+  stage: string
+  version: number
+  cancel_requested?: boolean
+  error_code?: string | null
+  error_detail?: string | null
+}
+
+/**
+ * Subscribe to authenticated SSE job progress stream via @microsoft/fetch-event-source
+ * (Bearer header, zero JWT in URL, subscribe-before-snapshot guaranteed by server).
+ */
+export function subscribeJobStream(
+  jobId: string,
+  onEvent: (ev: JobStreamEvent) => void,
+  onError?: (err: unknown) => void,
+): AbortController {
+  const ctrl = new AbortController()
+  const run = async () => {
+    await fetchEventSource(`/api/v1/stream/jobs/${jobId}`, {
+      method: 'GET',
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      credentials: 'include',
+      signal: ctrl.signal,
+      openWhenHidden: true,
+      async onopen(resp) {
+        if (resp.status === 401) {
+          const ok = await refreshAccessToken()
+          if (!ok) {
+            throw new Error('Unauthorized SSE stream')
+          }
+          throw new Error('RETRY_AFTER_REFRESH')
+        }
+        if (!resp.ok) {
+          throw new Error(`SSE open failed (${resp.status})`)
+        }
+      },
+      onmessage(msg) {
+        if (!msg.data) return
+        try {
+          const parsed = JSON.parse(msg.data) as Omit<JobStreamEvent, 'event'>
+          onEvent({ event: msg.event || 'message', ...parsed })
+          if (['completed', 'failed', 'cancelled'].includes(parsed.status)) {
+            ctrl.abort()
+          }
+        } catch {
+          // Ignore malformed keepalive frames
+        }
+      },
+      onerror(err) {
+        if (err instanceof Error && err.message === 'RETRY_AFTER_REFRESH') {
+          return 500
+        }
+        onError?.(err)
+        throw err
+      },
+    })
+  }
+  run().catch(() => {
+    // AbortController cancellation is expected on terminal state or component unmount
+  })
+  return ctrl
 }

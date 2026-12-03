@@ -4,14 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "prepare:pdfjs": "node scripts/copy-pdfjs-assets.mjs",
+    "dev": "node scripts/copy-pdfjs-assets.mjs && vite",
     "api:types": "openapi-typescript ./openapi.json -o ./src/api/schema.d.ts",
     "typecheck": "vue-tsc --noEmit",
-    "build": "vue-tsc --noEmit && vite build"
+    "build": "node scripts/copy-pdfjs-assets.mjs && vue-tsc --noEmit && vite build"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
+    "@microsoft/fetch-event-source": "^2.0.1",
     "element-plus": "^2.9.0",
+    "pdfjs-dist": "^4.10.38",
     "pinia": "^2.3.0",
     "vue": "^3.5.0",
     "vue-i18n": "^10.0.0",

@@ -11,10 +11,19 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Reque
 from fastapi.responses import StreamingResponse
 
 from app.modules.documents.ports.storage import StoragePort
-from app.modules.documents.schemas import DocumentItem, UploadDocumentResponse
+from app.modules.documents.schemas import (
+    DocumentDetailResponse,
+    DocumentItem,
+    ParsedStructureResponse,
+    ReparseResponse,
+    UploadDocumentResponse,
+)
 from app.modules.documents.service import (
+    get_document_detail,
+    get_parsed_structure,
     list_documents,
     parse_single_range_header,
+    reparse_document_version,
     resolve_download_target,
     upload_document,
 )
@@ -133,4 +142,65 @@ async def get_document_content(
         status_code=parsed.status_code,
         media_type=target["media_type"],
         headers=headers,
+    )
+
+
+@router.get("/{document_id}", response_model=DocumentDetailResponse)
+async def get_document_by_id(
+    document_id: UUID,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, Depends(get_current_principal)],
+):
+    factory, _ = _deps(request)
+    return await get_document_detail(
+        factory,
+        tenant_id=principal.tenant_id,
+        document_id=document_id,
+        actor_user_id=principal.user_id,
+        actor_role=principal.role,
+    )
+
+
+@router.get(
+    "/{document_id}/versions/{version_id}/parsed-structure",
+    response_model=ParsedStructureResponse,
+)
+async def get_document_parsed_structure(
+    document_id: UUID,
+    version_id: UUID,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, Depends(get_current_principal)],
+):
+    factory, storage = _deps(request)
+    return await get_parsed_structure(
+        factory,
+        storage,
+        tenant_id=principal.tenant_id,
+        document_id=document_id,
+        version_id=version_id,
+        actor_user_id=principal.user_id,
+        actor_role=principal.role,
+    )
+
+
+@router.post(
+    "/{document_id}/versions/{version_id}/reparse",
+    response_model=ReparseResponse,
+    status_code=202,
+)
+async def post_reparse_document_version(
+    document_id: UUID,
+    version_id: UUID,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_UPLOAD],
+):
+    factory, _ = _deps(request)
+    return await reparse_document_version(
+        factory,
+        tenant_id=principal.tenant_id,
+        document_id=document_id,
+        version_id=version_id,
+        actor_user_id=principal.user_id,
+        actor_role=principal.role,
+        request_id=getattr(request.state, "request_id", None),
     )

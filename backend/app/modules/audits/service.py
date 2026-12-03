@@ -20,6 +20,8 @@ from app.modules.audits.schemas import (
     ChecklistItemResponse,
     ChecklistTemplateItemInput,
     LinkedDocumentVersionResponse,
+    ProjectMemberResponse,
+    ProjectMemberUpsertRequest,
 )
 
 
@@ -608,3 +610,73 @@ async def revoke_document_version(
                 "payload": json.dumps({"document_version_id": str(document_version_id)}),
             },
         )
+
+
+async def upsert_project_member(
+    app_session_factory,
+    *,
+    tenant_id: UUID,
+    project_id: UUID,
+    actor_user_id: UUID,
+    payload: ProjectMemberUpsertRequest,
+    request_id: str | None,
+) -> ProjectMemberResponse:
+    async with tenant_transaction(app_session_factory, tenant_id) as session:
+        proj = await session.scalar(
+            text(
+                """
+                SELECT id FROM audit_projects
+                WHERE tenant_id = :tid AND id = :pid AND deleted_at IS NULL
+                FOR SHARE
+                """
+            ),
+            {"tid": tenant_id, "pid": project_id},
+        )
+        if proj is None:
+            raise HTTPException(status_code=404, detail="Audit project not found")
+
+        row = (
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO project_memberships (tenant_id, id, project_id, user_id, project_role)
+                    VALUES (:tid, :id, :pid, :uid, :role)
+                    ON CONFLICT (tenant_id, project_id, user_id)
+                    DO UPDATE SET project_role = EXCLUDED.project_role, granted_at = now()
+                    RETURNING project_id, user_id, project_role, granted_at
+                    """
+                ),
+                {
+                    "tid": tenant_id,
+                    "id": new_uuid7(),
+                    "pid": project_id,
+                    "uid": payload.user_id,
+                    "role": payload.project_role,
+                },
+            )
+        ).mappings().one()
+        await session.execute(
+            text(
+                """
+                INSERT INTO audit_events (
+                    occurred_at, id, tenant_id, actor_type, actor_id,
+                    action, target_type, target_id, request_id, payload_json
+                )
+                VALUES (
+                    now(), :id, :tid, 'user', :actor,
+                    'project.member_updated', 'audit_project', :pid, :req_id, CAST(:payload AS jsonb)
+                )
+                """
+            ),
+            {
+                "id": new_uuid7(),
+                "tid": tenant_id,
+                "actor": actor_user_id,
+                "pid": project_id,
+                "req_id": request_id,
+                "payload": json.dumps(
+                    {"user_id": str(payload.user_id), "project_role": payload.project_role}
+                ),
+            },
+        )
+        return ProjectMemberResponse(**dict(row))
