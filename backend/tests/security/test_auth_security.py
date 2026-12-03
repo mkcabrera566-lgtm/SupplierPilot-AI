@@ -159,6 +159,13 @@ async def test_csrf_origin_and_token_attacks_blocked(auth_env):
             assert r.status_code == 403
             assert r.headers["content-type"].startswith("application/problem+json")
 
+        # Same-origin browser GET omits Origin and sends Sec-Fetch-Site: same-origin
+        same_origin_boot = await client.get(
+            "/api/v1/auth/csrf-bootstrap",
+            headers={"Sec-Fetch-Site": "same-origin", "Referer": f"{ORIGIN}/login"},
+        )
+        assert same_origin_boot.status_code == 200
+
         # Valid bootstrap, then login with missing or wrong CSRF token MUST fail
         boot = await client.get("/api/v1/auth/csrf-bootstrap", headers={"Origin": ORIGIN})
         assert boot.status_code == 200

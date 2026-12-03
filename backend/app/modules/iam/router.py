@@ -7,7 +7,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from app.modules.iam.csrf import require_csrf_header, verify_exact_origin
+from app.modules.iam.csrf import (
+    require_csrf_header,
+    verify_bootstrap_origin,
+    verify_exact_origin,
+)
 from app.modules.iam.dependencies import CurrentPrincipal, get_current_principal, require_roles
 from app.modules.iam.schemas import (
     AuthTokenResponse,
@@ -39,7 +43,7 @@ def _auth_factory(request: Request):
 @router.get("/api/v1/auth/csrf-bootstrap", response_model=CsrfBootstrapResponse)
 async def csrf_bootstrap(request: Request, response: Response):
     settings = request.app.state.settings
-    verify_exact_origin(request, settings)
+    verify_bootstrap_origin(request, settings)
     cookie_token, csrf_token = await issue_csrf_bootstrap(
         _auth_factory(request),
         existing_refresh_cookie=request.cookies.get(settings.refresh_cookie_name),
