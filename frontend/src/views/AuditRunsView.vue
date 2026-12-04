@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   apiFetch,
   subscribeRunStream,
@@ -12,6 +12,7 @@ import {
   type RunStreamEvent,
 } from '../api/client'
 
+const route = useRoute()
 const router = useRouter()
 
 const projects = ref<AuditProjectItem[]>([])
@@ -22,30 +23,250 @@ const runDetail = ref<AuditRunDetailResponse | null>(null)
 const findings = ref<RunFindingItem[]>([])
 const loadingRuns = ref(false)
 const startingRun = ref(false)
-const liveEvents = ref<RunStreamEvent[]>([])
 
+const filterMode = ref<'all' | 'needs_review' | 'fail'>('all')
+const expandedFindingIds = ref<Set<string>>(new Set())
+const showTechMeta = ref(false)
+const showTimeline = ref(true)
+const showRawEvents = ref(false)
+
+// SSE stream state with seq deduplication & clean abort-on-switch
+const liveEvents = ref<RunStreamEvent[]>([])
+const seenSeqs = new Set<number>()
+const sseState = ref<'idle' | 'live' | 'reconnecting' | 'paused'>('idle')
 let runStreamCtrl: AbortController | null = null
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+
+// Finding override modal state
+const overrideDialogOpen = ref(false)
+const overrideTarget = ref<RunFindingItem | null>(null)
+const overrideForm = ref({
+  final_verdict: 'pass' as 'pass' | 'fail' | 'partial' | 'needs_review',
+  final_severity: 'major' as 'critical' | 'major' | 'minor' | 'observation',
+  override_notes: '',
+})
+const overrideSubmitting = ref(false)
+
+const filteredFindings = computed(() => {
+  if (filterMode.value === 'needs_review') {
+    return findings.value.filter(
+      (f) => f.final_verdict === 'needs_review' || f.citation_verification_status === 'needs_visual_review',
+    )
+  }
+  if (filterMode.value === 'fail') {
+    return findings.value.filter((f) => f.final_verdict === 'fail')
+  }
+  return findings.value
+})
+
+const needsReviewCount = computed(
+  () =>
+    findings.value.filter(
+      (f) => f.final_verdict === 'needs_review' || f.citation_verification_status === 'needs_visual_review',
+    ).length,
+)
+
+const failCount = computed(() => findings.value.filter((f) => f.final_verdict === 'fail').length)
+
+// 5-Stage Business LangGraph Stepper derived strictly from server state
+interface StepItem {
+  key: string
+  label: string
+  sublabel: string
+  state: 'done' | 'active' | 'warning' | 'pending'
+}
+
+const pipelineSteps = computed<StepItem[]>(() => {
+  const d = runDetail.value
+  if (!d) return []
+  const st = d.status
+  const evalDoneCount = (d.evaluations || []).filter((e) => e.status === 'completed').length
+  const evalTotal = ((d.frozen_manifest as { checklist_items?: unknown[] })?.checklist_items || []).length || evalDoneCount
+  const warnCount = (d.consistency_warnings || []).length
+
+  const s1: StepItem['state'] = st === 'queued' ? 'active' : 'done'
+  const s2: StepItem['state'] =
+    st === 'queued' ? 'pending' : st === 'running' && evalDoneCount < evalTotal ? 'active' : 'done'
+  const s3: StepItem['state'] =
+    st === 'queued' || (st === 'running' && evalDoneCount < evalTotal)
+      ? 'pending'
+      : warnCount > 0
+        ? 'warning'
+        : st === 'running'
+          ? 'active'
+          : 'done'
+  const s4: StepItem['state'] =
+    st === 'completed'
+      ? 'done'
+      : st === 'awaiting_approval' || st === 'resuming'
+        ? 'active'
+        : 'pending'
+  const s5: StepItem['state'] =
+    st === 'completed' ? 'done' : st === 'resuming' ? 'active' : 'pending'
+
+  return [
+    { key: 'prep', label: '准备清单', sublabel: `${evalTotal} 项检查`, state: s1 },
+    { key: 'eval', label: '检查项评估', sublabel: `${evalDoneCount}/${evalTotal}`, state: s2 },
+    {
+      key: 'score',
+      label: '一致性与评分',
+      sublabel: warnCount > 0 ? `${warnCount} 项冲突` : d.overall_score ? `${d.overall_score} 分` : '待计算',
+      state: s3,
+    },
+    {
+      key: 'hitl',
+      label: '人工复核',
+      sublabel: st === 'awaiting_approval' ? '等待人工复核' : st === 'completed' ? '已签批' : '待触发',
+      state: s4,
+    },
+    {
+      key: 'report',
+      label: '正式报告',
+      sublabel: d.report_ids && d.report_ids.length > 0 ? '已签发归档' : '未签发',
+      state: s5,
+    },
+  ]
+})
+
+function zhLabel(val: string | null | undefined): string {
+  const map: Record<string, string> = {
+    queued: '排队中',
+    running: '评估中',
+    awaiting_approval: '待人工复核',
+    resuming: '签发报告中',
+    completed: '已完成',
+    failed: '执行失败',
+    cancelled: '已取消',
+    migration_required: '需版本迁移',
+    complete: '完整',
+    degraded: '覆盖降级',
+    verified: '已核验',
+    rejected: '已驳回',
+    needs_visual_review: '待视觉核对',
+    coverage_attested: '已声明覆盖',
+    coverage_incomplete: '未声明完整',
+    pass: '通过',
+    fail: '不通过',
+    partial: '部分符合',
+    needs_review: '待复核',
+    low: '低风险',
+    medium: '中风险',
+    high: '高风险',
+    critical: '极高风险',
+  }
+  return val ? map[val] || val : '未评估'
+}
+
+function pillClass(val: string | null | undefined): string {
+  if (!val) return 'sp-pill-neutral'
+  if (['completed', 'pass', 'verified', 'complete', 'coverage_attested', 'low'].includes(val)) {
+    return 'sp-pill-success'
+  }
+  if (['awaiting_approval', 'needs_review', 'needs_visual_review', 'partial', 'degraded', 'medium'].includes(val)) {
+    return 'sp-pill-warning'
+  }
+  if (['failed', 'fail', 'rejected', 'high', 'critical'].includes(val)) {
+    return 'sp-pill-danger'
+  }
+  return 'sp-pill-info'
+}
+
+function humanizeEvent(ev: RunStreamEvent): string {
+  if (ev.event === 'run_snapshot') return `任务状态更新：${zhLabel(ev.status)}`
+  if (ev.event === 'node_started') return `进入执行节点：${ev.node || '处理中'}`
+  if (ev.event === 'item_evaluated') {
+    return `已评估 ${ev.item_code || '检查项'} → ${zhLabel(ev.business_verdict)}（${zhLabel(ev.citation_verification_status)}）`
+  }
+  if (ev.event === 'consistency_checked') return '已完成跨文档一致性校验'
+  if (ev.event === 'approval_ready') return '审批包已冻结生成，等待独立复核人审批'
+  if (ev.event === 'reevaluation_scheduled') return '审批被驳回，已自动排期新一轮评估'
+  if (ev.event === 'run_completed') return '正式审计报告已签发归档'
+  return `${ev.event} ${ev.status || ''}`.trim()
+}
+
+function disconnectStream() {
+  if (runStreamCtrl) {
+    runStreamCtrl.abort()
+    runStreamCtrl = null
+  }
+  if (refreshTimer) {
+    clearTimeout(refreshTimer)
+    refreshTimer = null
+  }
+  sseState.value = 'idle'
+}
+
+function scheduleMergedRefresh(runId: string) {
+  if (refreshTimer) return
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null
+    if (selectedRunId.value === runId) {
+      await loadRunDetail(runId, false)
+      await loadRunsListOnly()
+    }
+  }, 450)
+}
+
+function connectStream(runId: string) {
+  disconnectStream()
+  liveEvents.value = []
+  seenSeqs.clear()
+  sseState.value = 'live'
+
+  runStreamCtrl = subscribeRunStream(
+    runId,
+    (ev) => {
+      if (typeof ev.seq === 'number') {
+        if (seenSeqs.has(ev.seq)) return
+        seenSeqs.add(ev.seq)
+      }
+      liveEvents.value.unshift(ev)
+      if (['item_evaluated', 'consistency_checked', 'approval_ready', 'run_completed', 'reevaluation_scheduled'].includes(ev.event)) {
+        scheduleMergedRefresh(runId)
+      }
+      if (['approval_ready', 'run_completed'].includes(ev.event)) {
+        sseState.value = 'paused'
+      }
+    },
+    async () => {
+      sseState.value = 'reconnecting'
+      await loadRunDetail(runId, false)
+    },
+  )
+}
 
 async function loadProjects() {
   projects.value = await apiFetch<AuditProjectItem[]>('/api/v1/projects')
-  if (!selectedProjectId.value && projects.value.length > 0) {
+  const qProj = typeof route.query.projectId === 'string' ? route.query.projectId : ''
+  if (qProj && projects.value.some((p) => p.id === qProj)) {
+    selectedProjectId.value = qProj
+  } else if (!selectedProjectId.value && projects.value.length > 0) {
     selectedProjectId.value = projects.value[0].id
   }
+}
+
+async function loadRunsListOnly() {
+  if (!selectedProjectId.value) return
+  runs.value = await apiFetch<AuditRunSummary[]>(
+    `/api/v1/projects/${selectedProjectId.value}/runs`,
+  )
 }
 
 async function loadRuns() {
   if (!selectedProjectId.value) return
   loadingRuns.value = true
   try {
-    runs.value = await apiFetch<AuditRunSummary[]>(
-      `/api/v1/projects/${selectedProjectId.value}/runs`,
-    )
-    if (runs.value.length > 0 && !runs.value.some((r) => r.id === selectedRunId.value)) {
+    await loadRunsListOnly()
+    const qRun = typeof route.query.runId === 'string' ? route.query.runId : ''
+    if (qRun && runs.value.some((r) => r.id === qRun)) {
+      selectedRunId.value = qRun
+    } else if (runs.value.length > 0 && !runs.value.some((r) => r.id === selectedRunId.value)) {
       selectedRunId.value = runs.value[0].id
     }
     if (selectedRunId.value) {
-      await loadRunDetail(selectedRunId.value)
+      await loadRunDetail(selectedRunId.value, true)
     } else {
+      disconnectStream()
       runDetail.value = null
       findings.value = []
     }
@@ -54,7 +275,7 @@ async function loadRuns() {
   }
 }
 
-async function loadRunDetail(runId: string) {
+async function loadRunDetail(runId: string, attachStream = true) {
   selectedRunId.value = runId
   const [det, fnd] = await Promise.all([
     apiFetch<AuditRunDetailResponse>(`/api/v1/runs/${runId}`),
@@ -62,23 +283,15 @@ async function loadRunDetail(runId: string) {
   ])
   runDetail.value = det
   findings.value = fnd
-}
 
-function connectStream(runId: string) {
-  if (runStreamCtrl) runStreamCtrl.abort()
-  liveEvents.value = []
-  runStreamCtrl = subscribeRunStream(
-    runId,
-    async (ev) => {
-      liveEvents.value.push(ev)
-      if (['item_evaluated', 'approval_ready', 'run_completed'].includes(ev.event)) {
-        await loadRuns()
-      }
-    },
-    async () => {
-      await loadRunDetail(runId)
-    },
-  )
+  if (attachStream) {
+    if (['queued', 'running', 'resuming'].includes(det.status)) {
+      connectStream(runId)
+    } else {
+      disconnectStream()
+      sseState.value = 'paused'
+    }
+  }
 }
 
 async function startRun() {
@@ -96,30 +309,65 @@ async function startRun() {
         body: JSON.stringify({ budget_cap_usd: '25.000000', budget_cap_tokens: 500000 }),
       },
     )
-    ElMessage.success('LangGraph 审计任务已提交，正在执行逐项证据核验与风险评分...')
+    ElMessage.success('审计任务已提交，正在逐项检索证据并核验…')
     selectedRunId.value = created.id
-    await loadRuns()
-    connectStream(created.id)
+    await loadRunsListOnly()
+    await loadRunDetail(created.id, true)
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : 'Start run failed')
+    ElMessage.error(err instanceof Error ? err.message : '发起审计任务失败')
   } finally {
     startingRun.value = false
   }
 }
 
-function statusPillClass(status: string): string {
-  if (status === 'completed' || status === 'pass' || status === 'verified') return 'sp-pill-success'
-  if (status === 'awaiting_approval' || status === 'needs_review' || status === 'needs_visual_review' || status === 'partial') {
-    return 'sp-pill-warning'
+function toggleExpand(findingId: string) {
+  const next = new Set(expandedFindingIds.value)
+  if (next.has(findingId)) next.delete(findingId)
+  else next.add(findingId)
+  expandedFindingIds.value = next
+}
+
+function openOverride(f: RunFindingItem) {
+  overrideTarget.value = f
+  overrideForm.value = {
+    final_verdict: f.final_verdict as 'pass' | 'fail' | 'partial' | 'needs_review',
+    final_severity: f.final_severity as 'critical' | 'major' | 'minor' | 'observation',
+    override_notes: f.override_notes || '',
   }
-  if (status === 'failed' || status === 'fail' || status === 'rejected' || status === 'critical') {
-    return 'sp-pill-danger'
+  overrideDialogOpen.value = true
+}
+
+async function submitOverride() {
+  if (!runDetail.value || !overrideTarget.value) return
+  if (!overrideForm.value.override_notes.trim()) {
+    ElMessage.warning('请填写人工覆写说明')
+    return
   }
-  return 'sp-pill-info'
+  overrideSubmitting.value = true
+  try {
+    await apiFetch(`/api/v1/runs/${runDetail.value.id}/findings/${overrideTarget.value.finding_id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        final_verdict: overrideForm.value.final_verdict,
+        final_severity: overrideForm.value.final_severity,
+        override_notes: overrideForm.value.override_notes.trim(),
+      }),
+    })
+    overrideDialogOpen.value = false
+    ElMessage.success('检查项结论已更新并重算风险总分')
+    await loadRunDetail(runDetail.value.id, false)
+    await loadRunsListOnly()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '人工覆写失败')
+  } finally {
+    overrideSubmitting.value = false
+  }
 }
 
 watch(selectedProjectId, () => {
   selectedRunId.value = ''
+  disconnectStream()
   void loadRuns()
 })
 
@@ -130,192 +378,408 @@ onMounted(async () => {
   }
 })
 
-onBeforeUnmount(() => {
-  if (runStreamCtrl) runStreamCtrl.abort()
-})
+onBeforeUnmount(disconnectStream)
 </script>
 
 <template>
-  <div class="space-y-5">
-    <!-- Control Header -->
-    <div class="sp-card p-5 flex flex-wrap items-center justify-between gap-4">
-      <div>
-        <h2 class="text-base font-semibold text-slate-900 m-0">
-          LangGraph 确定性审计引擎 / Audit Runs
-        </h2>
-        <p class="text-xs text-slate-500 mt-1 mb-0">
-          版本锁定状态图 · 逐项持久化容错 · 原子预算账本 · 服务端原文引文防幻觉校验 · 强制人工审批门禁
-        </p>
-      </div>
-      <div class="flex items-center gap-2.5 flex-wrap">
-        <el-select v-model="selectedProjectId" placeholder="选择审计项目" style="width: 260px">
+  <div class="space-y-4">
+    <!-- Clean Business Action Bar -->
+    <div class="sp-card px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3 flex-wrap">
+        <el-select v-model="selectedProjectId" placeholder="选择审计项目" style="width: 300px">
           <el-option
             v-for="p in projects"
             :key="p.id"
-            :label="`${p.title} (${p.supplier_name})`"
+            :label="`${p.title} · ${p.supplier_name}`"
             :value="p.id"
           />
         </el-select>
-        <el-button plain @click="loadRuns">刷新</el-button>
+        <span
+          v-if="selectedRunId"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border"
+          :class="
+            sseState === 'live'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+              : sseState === 'reconnecting'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-slate-100 border-slate-200 text-slate-600'
+          "
+        >
+          <span
+            class="w-1.5 h-1.5 rounded-full"
+            :class="
+              sseState === 'live'
+                ? 'bg-emerald-500 animate-pulse'
+                : sseState === 'reconnecting'
+                  ? 'bg-amber-500'
+                  : 'bg-slate-400'
+            "
+          ></span>
+          {{ sseState === 'live' ? '实时同步中' : sseState === 'reconnecting' ? '正在重连' : '已同步快照' }}
+        </span>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <el-button size="small" plain @click="loadRuns">刷新</el-button>
         <el-button
+          size="small"
           type="primary"
           :loading="startingRun"
           :disabled="!selectedProjectId"
           @click="startRun"
         >
-          启动 AI 合规审计 Run
+          + 发起审计任务
         </el-button>
       </div>
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      <!-- Left: Run History List -->
-      <div class="lg:col-span-4 sp-card p-4 space-y-2.5" v-loading="loadingRuns">
-        <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-          项目审计批次 ({{ runs.length }})
+    <!-- 256px Run History List + Flexible Detail Workspace -->
+    <div class="flex flex-col lg:flex-row gap-4 items-start">
+      <!-- Left: Compact 256px Run History -->
+      <aside class="w-full lg:w-[260px] shrink-0 sp-card p-3 space-y-2" v-loading="loadingRuns">
+        <div class="px-1.5 py-1 flex items-center justify-between text-xs font-semibold text-[var(--sp-ink-muted)]">
+          <span>审计批次</span>
+          <span class="tabular-nums text-[var(--sp-ink-subtle)]">{{ runs.length }}</span>
         </div>
-        <div v-if="runs.length === 0" class="text-xs text-slate-400 py-10 text-center">
-          尚未启动过审计 Run，点击右上角「启动 AI 合规审计 Run」。
+
+        <div v-if="runs.length === 0" class="py-10 px-3 text-center text-xs text-[var(--sp-ink-subtle)]">
+          当前项目暂无审计任务，点击右上角发起。
         </div>
-        <div
+
+        <button
           v-for="r in runs"
           :key="r.id"
-          class="p-3.5 rounded-xl border cursor-pointer transition-all"
+          type="button"
+          class="w-full text-left p-3 rounded-lg border cursor-pointer transition-all block"
           :class="
             selectedRunId === r.id
-              ? 'border-blue-600 bg-blue-50/40 ring-1 ring-blue-600/20'
-              : 'border-slate-200 bg-white hover:border-slate-300'
+              ? 'border-[var(--sp-brand)] bg-[var(--sp-brand-soft)]/60'
+              : 'border-[var(--sp-border)] bg-white hover:border-slate-300'
           "
-          @click="loadRunDetail(r.id)"
+          @click="loadRunDetail(r.id, true)"
         >
           <div class="flex items-center justify-between gap-2">
-            <span class="sp-pill" :class="statusPillClass(r.status)">{{ r.status }}</span>
-            <span class="text-xs font-mono text-slate-400">{{ r.graph_version }}</span>
-          </div>
-          <div class="mt-2 flex items-center justify-between text-xs text-slate-600">
-            <span class="tabular-nums">
-              评分:
-              <strong class="text-slate-900">{{ r.overall_score ?? '-' }}</strong>
-              <span v-if="r.risk_tier" class="ml-1 uppercase text-[11px]">({{ r.risk_tier }})</span>
-            </span>
-            <span class="tabular-nums text-slate-400">
-              ${{ r.settled_usd }} · {{ r.settled_tokens }} tok
+            <span class="sp-pill" :class="pillClass(r.status)">{{ zhLabel(r.status) }}</span>
+            <span class="text-[11px] tabular-nums text-[var(--sp-ink-subtle)]">
+              轮次 #{{ r.evaluation_revision }}
             </span>
           </div>
-        </div>
-      </div>
+          <div class="mt-2 flex items-baseline justify-between">
+            <span class="text-xs text-[var(--sp-ink-muted)]">
+              风险分
+              <strong class="text-sm text-[var(--sp-ink)] tabular-nums ml-1">
+                {{ r.overall_score ?? '—' }}
+              </strong>
+            </span>
+            <span v-if="r.risk_tier" class="text-[11px] font-medium text-[var(--sp-ink-subtle)]">
+              {{ zhLabel(r.risk_tier) }}
+            </span>
+          </div>
+        </button>
+      </aside>
 
-      <!-- Right: Selected Run 4D Evaluation & Findings Detail -->
-      <div class="lg:col-span-8 space-y-4">
-        <div v-if="!runDetail" class="sp-card p-12 text-center text-sm text-slate-400">
-          请选择一个审计 Run 查看四维正交评估状态、确定性风险评分与引文详情。
+      <!-- Right: Pipeline Stepper + 4D Verification Matrix + Collapsible Timeline -->
+      <div class="flex-1 min-w-0 w-full space-y-4">
+        <div v-if="!runDetail" class="sp-card p-14 text-center text-sm text-[var(--sp-ink-subtle)]">
+          请选择左侧审计批次查看执行进度、四维核验矩阵与引文证据。
         </div>
 
         <template v-else>
-          <!-- Run Summary Banner -->
-          <div class="sp-card p-5 flex flex-wrap items-center justify-between gap-4">
-            <div class="space-y-1">
+          <!-- Top Pipeline Stepper Card -->
+          <div class="sp-card p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-3">
+                <span class="sp-pill" :class="pillClass(runDetail.status)">
+                  {{ zhLabel(runDetail.status) }}
+                </span>
+                <span class="text-sm font-semibold text-[var(--sp-ink)] tabular-nums">
+                  合规总分 {{ runDetail.overall_score ?? '—' }}
+                </span>
+                <span v-if="runDetail.risk_tier" class="sp-pill" :class="pillClass(runDetail.risk_tier)">
+                  {{ zhLabel(runDetail.risk_tier) }}
+                </span>
+              </div>
+
               <div class="flex items-center gap-2">
-                <span class="sp-pill" :class="statusPillClass(runDetail.status)">
-                  {{ runDetail.status }}
-                </span>
-                <span class="text-xs font-mono text-slate-500">
-                  {{ runDetail.graph_version }} · {{ runDetail.rules_version }} · rev {{ runDetail.evaluation_revision }}
-                </span>
-              </div>
-              <div class="text-xs text-slate-500 tabular-nums">
-                预算结算: ${{ runDetail.settled_usd }}（预留 ${{ runDetail.reserved_usd }}）·
-                Tokens: {{ runDetail.settled_tokens }}
-              </div>
-            </div>
-
-            <div class="flex items-center gap-3">
-              <div class="text-right">
-                <div class="text-xs text-slate-400">确定性合规总分</div>
-                <div class="text-2xl font-bold tabular-nums text-slate-900">
-                  {{ runDetail.overall_score ?? '-' }}
-                  <span
-                    v-if="runDetail.risk_tier"
-                    class="sp-pill ml-1 align-middle"
-                    :class="statusPillClass(runDetail.risk_tier)"
-                  >
-                    {{ runDetail.risk_tier }}
-                  </span>
-                </div>
-              </div>
-              <el-button
-                v-if="runDetail.pending_approval_id"
-                type="primary"
-                @click="router.push({ path: '/approvals', query: { approvalId: runDetail.pending_approval_id } })"
-              >
-                前往分屏 HITL 审批 →
-              </el-button>
-            </div>
-          </div>
-
-          <!-- Live Durable SSE Event Feed -->
-          <div v-if="liveEvents.length > 0" class="sp-card p-4 bg-slate-950 text-slate-200 text-xs font-mono space-y-1">
-            <div class="text-slate-400 mb-1">Durable SSE Stream (Last-Event-ID):</div>
-            <div v-for="(ev, idx) in liveEvents.slice(-6)" :key="idx">
-              #{{ ev.seq ?? '-' }} [{{ ev.event }}] {{ ev.item_code || ev.node || ev.status || '' }}
-              <span v-if="ev.business_verdict"> -> {{ ev.business_verdict }} ({{ ev.citation_verification_status }})</span>
-            </div>
-          </div>
-
-          <!-- Findings + 4D Status Cards -->
-          <div class="sp-card p-5 space-y-3">
-            <div class="flex items-center justify-between">
-              <h3 class="text-sm font-semibold text-slate-900 m-0">
-                检查项评估与服务端权威引文 ({{ findings.length }})
-              </h3>
-            </div>
-            <div
-              v-for="f in findings"
-              :key="f.finding_id"
-              class="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2"
-            >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="font-semibold text-sm text-slate-900">
-                  <span class="font-mono text-xs text-blue-700 mr-1.5">{{ f.item_code }}</span>
-                  {{ f.item_title }}
-                </div>
-                <div class="flex flex-wrap gap-1.5">
-                  <span class="sp-pill" :class="statusPillClass(f.final_verdict)">
-                    结论: {{ f.final_verdict }}
-                  </span>
-                  <span
-                    v-if="f.citation_verification_status"
-                    class="sp-pill"
-                    :class="statusPillClass(f.citation_verification_status)"
-                  >
-                    引文: {{ f.citation_verification_status }}
-                  </span>
-                  <span v-if="f.retrieval_status" class="sp-pill sp-pill-neutral">
-                    检索: {{ f.retrieval_status }}
-                  </span>
-                </div>
-              </div>
-              <p class="text-xs text-slate-700 m-0 leading-relaxed">{{ f.summary }}</p>
-
-              <div v-if="f.citations && f.citations.length > 0" class="pt-2 space-y-1.5">
-                <div
-                  v-for="cit in f.citations"
-                  :key="cit.citation_id"
-                  class="p-2.5 rounded-lg bg-white border border-slate-200 text-xs"
+                <el-button size="small" text @click="showTechMeta = !showTechMeta">
+                  {{ showTechMeta ? '收起预算与版本' : '预算与版本详情' }}
+                </el-button>
+                <el-button size="small" plain @click="showTimeline = !showTimeline">
+                  {{ showTimeline ? '隐藏时间线' : '展开时间线' }}
+                </el-button>
+                <el-button
+                  v-if="runDetail.pending_approval_id"
+                  size="small"
+                  type="primary"
+                  @click="router.push({ path: '/approvals', query: { approvalId: runDetail.pending_approval_id } })"
                 >
-                  <div class="flex items-center justify-between text-[11px] text-slate-500 mb-1">
-                    <span>
-                      {{ cit.original_filename }}
-                      <span v-if="cit.anchor_json?.page" class="text-blue-700 ml-1">
-                        P.{{ cit.anchor_json.page }}
-                      </span>
-                      · {{ cit.citation_kind }}
-                    </span>
-                    <span class="sp-pill" :class="statusPillClass(cit.verification_status)">
-                      {{ cit.verification_status }}
-                    </span>
+                  进入分屏审批 →
+                </el-button>
+              </div>
+            </div>
+
+            <!-- 5-Stage Visual Stepper -->
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
+              <div
+                v-for="(step, idx) in pipelineSteps"
+                :key="step.key"
+                class="relative flex items-center gap-2.5 p-2.5 rounded-lg border transition-colors"
+                :class="
+                  step.state === 'active'
+                    ? 'border-[var(--sp-brand)] bg-[var(--sp-brand-soft)]/60'
+                    : step.state === 'warning'
+                      ? 'border-amber-300 bg-amber-50/70'
+                      : step.state === 'done'
+                        ? 'border-emerald-200 bg-emerald-50/40'
+                        : 'border-[var(--sp-border)] bg-[var(--sp-surface-subtle)]'
+                "
+              >
+                <span
+                  class="w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold shrink-0 tabular-nums"
+                  :class="
+                    step.state === 'done'
+                      ? 'bg-[var(--sp-success)] text-white'
+                      : step.state === 'warning'
+                        ? 'bg-amber-500 text-white'
+                        : step.state === 'active'
+                          ? 'bg-[var(--sp-brand)] text-white ring-4 ring-blue-100'
+                          : 'bg-slate-200 text-slate-500'
+                  "
+                >
+                  {{ step.state === 'done' ? '✓' : step.state === 'warning' ? '!' : idx + 1 }}
+                </span>
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-[var(--sp-ink)] truncate">{{ step.label }}</div>
+                  <div class="text-[11px] text-[var(--sp-ink-muted)] truncate tabular-nums">
+                    {{ step.sublabel }}
                   </div>
-                  <div class="text-slate-700 italic">“{{ cit.server_excerpt }}”</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cross-Document Consistency Alert (if any) -->
+            <div
+              v-if="runDetail.consistency_warnings && runDetail.consistency_warnings.length > 0"
+              class="px-3.5 py-2.5 rounded-lg bg-[var(--sp-warning-bg)] border border-[var(--sp-warning-border)] text-xs text-[var(--sp-warning)] space-y-1"
+            >
+              <div class="font-semibold">
+                跨文档一致性校验发现 {{ runDetail.consistency_warnings.length }} 项冲突
+              </div>
+              <div v-for="(w, i) in runDetail.consistency_warnings" :key="i">• {{ w }}</div>
+            </div>
+
+            <!-- Collapsible Technical & Budget Metadata -->
+            <div
+              v-if="showTechMeta"
+              class="p-3.5 rounded-lg bg-[var(--sp-surface-subtle)] border border-[var(--sp-border)] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs"
+            >
+              <div>
+                <div class="text-[var(--sp-ink-subtle)]">已结算 / 预占预算</div>
+                <div class="font-medium text-[var(--sp-ink)] tabular-nums mt-0.5">
+                  ${{ runDetail.settled_usd }} / ${{ runDetail.reserved_usd }}
+                </div>
+              </div>
+              <div>
+                <div class="text-[var(--sp-ink-subtle)]">累计消耗 Token</div>
+                <div class="font-medium text-[var(--sp-ink)] tabular-nums mt-0.5">
+                  {{ runDetail.settled_tokens.toLocaleString() }}
+                </div>
+              </div>
+              <div>
+                <div class="text-[var(--sp-ink-subtle)]">状态图与规则版本</div>
+                <div class="font-medium text-[var(--sp-ink)] sp-mono mt-0.5">
+                  {{ runDetail.graph_version }} · {{ runDetail.rules_version }}
+                </div>
+              </div>
+              <div>
+                <div class="text-[var(--sp-ink-subtle)]">已签发报告</div>
+                <div class="font-medium text-[var(--sp-ink)] sp-mono mt-0.5 truncate">
+                  {{ runDetail.report_ids?.length ? `${runDetail.report_ids[0].slice(0, 12)}…` : '尚未签发' }}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Lower Split: 4D Orthogonal Matrix + Collapsible Readable Timeline -->
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            <!-- 4D Verification Matrix -->
+            <div
+              class="sp-card overflow-hidden"
+              :class="showTimeline ? 'xl:col-span-8' : 'xl:col-span-12'"
+            >
+              <div class="px-4 py-3 border-b border-[var(--sp-border)] flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold text-[var(--sp-ink)] m-0">
+                  检查项四维核验矩阵（{{ filteredFindings.length }}）
+                </h3>
+                <div class="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-medium">
+                  <button
+                    type="button"
+                    class="px-2.5 py-1 rounded-md border-0 cursor-pointer transition-colors"
+                    :class="filterMode === 'all' ? 'bg-white text-[var(--sp-ink)] shadow-xs' : 'bg-transparent text-[var(--sp-ink-muted)]'"
+                    @click="filterMode = 'all'"
+                  >
+                    全部 ({{ findings.length }})
+                  </button>
+                  <button
+                    type="button"
+                    class="px-2.5 py-1 rounded-md border-0 cursor-pointer transition-colors"
+                    :class="filterMode === 'needs_review' ? 'bg-white text-[var(--sp-ink)] shadow-xs' : 'bg-transparent text-[var(--sp-ink-muted)]'"
+                    @click="filterMode = 'needs_review'"
+                  >
+                    待复核 ({{ needsReviewCount }})
+                  </button>
+                  <button
+                    type="button"
+                    class="px-2.5 py-1 rounded-md border-0 cursor-pointer transition-colors"
+                    :class="filterMode === 'fail' ? 'bg-white text-[var(--sp-ink)] shadow-xs' : 'bg-transparent text-[var(--sp-ink-muted)]'"
+                    @click="filterMode = 'fail'"
+                  >
+                    不通过 ({{ failCount }})
+                  </button>
+                </div>
+              </div>
+
+              <!-- Matrix Header Row -->
+              <div
+                class="hidden sm:grid grid-cols-12 gap-2 px-4 py-2 bg-[var(--sp-surface-subtle)] border-b border-[var(--sp-border)] text-[11px] font-semibold text-[var(--sp-ink-subtle)]"
+              >
+                <div class="col-span-4">检查项</div>
+                <div class="col-span-2">检索状态</div>
+                <div class="col-span-2">引文核验</div>
+                <div class="col-span-2">证据覆盖</div>
+                <div class="col-span-2 text-right">最终结论</div>
+              </div>
+
+              <div v-if="filteredFindings.length === 0" class="py-12 text-center text-xs text-[var(--sp-ink-subtle)]">
+                当前筛选条件下无检查项。
+              </div>
+
+              <div class="divide-y divide-[var(--sp-border)]">
+                <div v-for="f in filteredFindings" :key="f.finding_id" class="bg-white">
+                  <!-- Compact 4D Matrix Row -->
+                  <div
+                    class="grid grid-cols-1 sm:grid-cols-12 gap-2 px-4 py-3 items-center hover:bg-slate-50/70 cursor-pointer transition-colors"
+                    @click="toggleExpand(f.finding_id)"
+                  >
+                    <div class="sm:col-span-4 min-w-0">
+                      <div class="text-[13px] font-medium text-[var(--sp-ink)] truncate">
+                        <span class="sp-mono text-xs text-[var(--sp-brand)] mr-1.5">{{ f.item_code }}</span>
+                        {{ f.item_title }}
+                      </div>
+                    </div>
+                    <div class="sm:col-span-2">
+                      <span class="sp-pill" :class="pillClass(f.retrieval_status)">
+                        {{ zhLabel(f.retrieval_status) }}
+                      </span>
+                    </div>
+                    <div class="sm:col-span-2">
+                      <span class="sp-pill" :class="pillClass(f.citation_verification_status)">
+                        {{ zhLabel(f.citation_verification_status) }}
+                      </span>
+                    </div>
+                    <div class="sm:col-span-2">
+                      <span class="sp-pill" :class="pillClass(f.evidence_coverage_status)">
+                        {{ zhLabel(f.evidence_coverage_status) }}
+                      </span>
+                    </div>
+                    <div class="sm:col-span-2 flex items-center justify-end gap-1.5">
+                      <span class="sp-pill" :class="pillClass(f.final_verdict)">
+                        {{ zhLabel(f.final_verdict) }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <!-- Expanded Finding Summary, Server Citations & Override Button -->
+                  <div
+                    v-if="expandedFindingIds.has(f.finding_id)"
+                    class="px-4 pb-4 pt-2 bg-[var(--sp-surface-subtle)] border-t border-slate-100 space-y-2.5"
+                  >
+                    <div class="flex items-start justify-between gap-3">
+                      <p class="text-xs text-[var(--sp-ink-muted)] m-0 leading-relaxed">{{ f.summary }}</p>
+                      <el-button
+                        v-if="['running', 'awaiting_approval'].includes(runDetail.status)"
+                        size="small"
+                        plain
+                        @click.stop="openOverride(f)"
+                      >
+                        人工覆写
+                      </el-button>
+                    </div>
+
+                    <div v-if="f.citations && f.citations.length > 0" class="space-y-1.5">
+                      <div
+                        v-for="cit in f.citations"
+                        :key="cit.citation_id"
+                        class="p-2.5 rounded-lg bg-white border border-[var(--sp-border)] text-xs"
+                      >
+                        <div class="flex items-center justify-between text-[11px] text-[var(--sp-ink-subtle)] mb-1">
+                          <span class="font-medium text-[var(--sp-ink)]">
+                            {{ cit.original_filename }}
+                            <span v-if="cit.anchor_json?.page" class="text-[var(--sp-brand)] ml-1 tabular-nums">
+                              · 第 {{ cit.anchor_json.page }} 页
+                            </span>
+                          </span>
+                          <span class="sp-pill" :class="pillClass(cit.verification_status)">
+                            {{ zhLabel(cit.verification_status) }}
+                          </span>
+                        </div>
+                        <div v-if="!cit.redacted" class="text-[var(--sp-ink-muted)] leading-relaxed">
+                          “{{ cit.server_excerpt }}”
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Collapsible Human-Readable SSE Timeline -->
+            <div v-if="showTimeline" class="xl:col-span-4 sp-card p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="text-sm font-semibold text-[var(--sp-ink)] m-0">执行动态</h3>
+                <button
+                  type="button"
+                  class="text-[11px] text-[var(--sp-ink-subtle)] hover:text-[var(--sp-ink)] border-0 bg-transparent cursor-pointer"
+                  @click="showRawEvents = !showRawEvents"
+                >
+                  {{ showRawEvents ? '业务视图' : '原始事件' }}
+                </button>
+              </div>
+
+              <div v-if="liveEvents.length === 0" class="py-8 text-center text-xs text-[var(--sp-ink-subtle)]">
+                {{
+                  ['queued', 'running', 'resuming'].includes(runDetail.status)
+                    ? '正在等待实时事件推送…'
+                    : `已完成至事件序号 #${runDetail.snapshot_seq ?? 0}`
+                }}
+              </div>
+
+              <div v-else class="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                <div
+                  v-for="(ev, idx) in liveEvents.slice(0, 25)"
+                  :key="ev.seq ?? idx"
+                  class="flex items-start gap-2.5 text-xs"
+                >
+                  <span
+                    class="w-2 h-2 rounded-full mt-1.5 shrink-0"
+                    :class="
+                      ev.event === 'approval_ready' || ev.event === 'run_completed'
+                        ? 'bg-[var(--sp-brand)]'
+                        : ev.event === 'consistency_checked'
+                          ? 'bg-amber-500'
+                          : 'bg-[var(--sp-success)]'
+                    "
+                  ></span>
+                  <div class="min-w-0 flex-1">
+                    <div class="text-[var(--sp-ink)] leading-snug">
+                      <span class="sp-mono text-[11px] text-[var(--sp-ink-subtle)] mr-1">#{{ ev.seq ?? '-' }}</span>
+                      <span>{{ humanizeEvent(ev) }}</span>
+                    </div>
+                    <pre
+                      v-if="showRawEvents"
+                      class="mt-1 p-1.5 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-600 sp-mono overflow-x-auto m-0"
+                    >{{ JSON.stringify(ev) }}</pre>
+                  </div>
                 </div>
               </div>
             </div>
@@ -323,5 +787,49 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </div>
+
+    <!-- Finding Override Modal -->
+    <el-dialog v-model="overrideDialogOpen" title="人工覆写检查项结论" width="480px">
+      <div v-if="overrideTarget" class="space-y-3">
+        <div class="text-xs text-[var(--sp-ink-muted)]">
+          <span class="sp-mono text-[var(--sp-brand)] mr-1">{{ overrideTarget.item_code }}</span>
+          {{ overrideTarget.item_title }}
+        </div>
+        <el-form label-position="top">
+          <div class="grid grid-cols-2 gap-3">
+            <el-form-item label="最终结论">
+              <el-select v-model="overrideForm.final_verdict" class="w-full">
+                <el-option value="pass" label="通过" />
+                <el-option value="fail" label="不通过" />
+                <el-option value="partial" label="部分符合" />
+                <el-option value="needs_review" label="待复核" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="风险级别">
+              <el-select v-model="overrideForm.final_severity" class="w-full">
+                <el-option value="critical" label="极高" />
+                <el-option value="major" label="主要" />
+                <el-option value="minor" label="次要" />
+                <el-option value="observation" label="观察项" />
+              </el-select>
+            </el-form-item>
+          </div>
+          <el-form-item label="覆写依据说明" required>
+            <el-input
+              v-model="overrideForm.override_notes"
+              type="textarea"
+              :rows="3"
+              placeholder="说明人工修订理由，该操作将自动记录至职责分离历史并生成新审批版本…"
+            />
+          </el-form-item>
+        </el-form>
+      </div>
+      <template #footer>
+        <el-button @click="overrideDialogOpen = false" :disabled="overrideSubmitting">取消</el-button>
+        <el-button type="primary" :loading="overrideSubmitting" @click="submitOverride">
+          确认覆写
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>

@@ -34,6 +34,7 @@ pnpm-debug.log*
 
 # Local Storage & Runtime Data
 /data/
+/backend/data/
 /storage/
 /uploads/
 /logs/

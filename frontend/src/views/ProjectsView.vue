@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { apiFetch, type AuditProjectItem, type SupplierItem } from '../api/client'
 
+const router = useRouter()
 const projects = ref<AuditProjectItem[]>([])
 const suppliers = ref<SupplierItem[]>([])
 const loading = ref(false)
+const submitting = ref(false)
 const dialogOpen = ref(false)
 const form = ref({ title: '', supplier_id: '' })
 
@@ -18,12 +21,15 @@ async function load() {
     ])
     projects.value = p
     suppliers.value = s
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载审计项目失败')
   } finally {
     loading.value = false
   }
 }
 
 async function createProject() {
+  submitting.value = true
   try {
     await apiFetch('/api/v1/projects', {
       method: 'POST',
@@ -32,11 +38,55 @@ async function createProject() {
     })
     dialogOpen.value = false
     form.value = { title: '', supplier_id: '' }
-    ElMessage.success('Audit project created')
+    ElMessage.success('审计项目已创建')
     await load()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : 'Failed to create project')
+    ElMessage.error(err instanceof Error ? err.message : '创建审计项目失败')
+  } finally {
+    submitting.value = false
   }
+}
+
+function statusClass(status?: string | null): string {
+  const s = (status || '').toLowerCase()
+  if (s === 'active' || s === 'in_progress') return 'sp-pill-info'
+  if (s === 'completed' || s === 'closed') return 'sp-pill-success'
+  return 'sp-pill-neutral'
+}
+
+function statusLabel(status?: string | null): string {
+  const map: Record<string, string> = {
+    active: '进行中',
+    in_progress: '进行中',
+    completed: '已完成',
+    closed: '已归档',
+    archived: '已归档',
+    draft: '草稿',
+  }
+  const s = (status || '').toLowerCase()
+  return map[s] ?? status ?? '进行中'
+}
+
+function formatDate(iso?: string | null): string {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+function openRuns(projectId: string) {
+  void router.push({ path: '/runs', query: { projectId } })
+}
+
+function openWorkbench(projectId: string) {
+  void router.push({ path: '/workbench', query: { projectId } })
 }
 
 onMounted(load)
@@ -44,24 +94,72 @@ onMounted(load)
 
 <template>
   <div class="space-y-4">
-    <div class="flex items-center justify-between">
-      <h2 class="text-lg font-semibold m-0">Audit Projects / 审计项目</h2>
+    <div class="sp-card px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="text-base font-semibold text-[var(--sp-ink)] m-0">审计项目</h2>
+        <p class="text-xs text-[var(--sp-ink-muted)] mt-1 mb-0">
+          按供应商与合规周期组织审计项目，快速跳转至审计任务执行与证据原文检索。
+        </p>
+      </div>
       <div class="flex gap-2">
-        <el-button @click="load">刷新</el-button>
+        <el-button plain @click="load">刷新</el-button>
         <el-button type="primary" @click="dialogOpen = true">新建项目</el-button>
       </div>
     </div>
-    <el-table :data="projects" v-loading="loading" border stripe>
-      <el-table-column prop="title" label="项目名称" min-width="240" />
-      <el-table-column prop="supplier_name" label="供应商" min-width="180" />
-      <el-table-column prop="status" label="状态" width="120" />
-      <el-table-column prop="created_at" label="创建时间" width="220" />
-    </el-table>
+
+    <div class="sp-card overflow-hidden">
+      <el-table :data="projects" v-loading="loading" stripe>
+        <el-table-column prop="title" label="项目名称" min-width="260">
+          <template #default="{ row }">
+            <div class="font-medium text-[var(--sp-ink)]">{{ row.title }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="supplier_name" label="供应商" min-width="190">
+          <template #default="{ row }">
+            <span class="text-[13px] text-[var(--sp-ink-muted)]">
+              {{ row.supplier_name || '-' }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="status" label="状态" width="110">
+          <template #default="{ row }">
+            <span class="sp-pill" :class="statusClass(row.status)">
+              {{ statusLabel(row.status) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="created_at" label="创建时间" width="170" align="right">
+          <template #default="{ row }">
+            <span class="tabular-nums text-xs text-[var(--sp-ink-subtle)]">
+              {{ formatDate(row.created_at) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="快捷入口" width="190" align="right">
+          <template #default="{ row }">
+            <div class="flex justify-end gap-1.5">
+              <el-button size="small" type="primary" plain @click="openRuns(row.id)">
+                审计任务
+              </el-button>
+              <el-button size="small" plain @click="openWorkbench(row.id)">
+                证据定位
+              </el-button>
+            </div>
+          </template>
+        </el-table-column>
+
+        <template #empty>
+          <div class="py-10 text-center text-xs text-[var(--sp-ink-muted)]">
+            暂无审计项目，点击右上角「新建项目」发起供应商合规审计
+          </div>
+        </template>
+      </el-table>
+    </div>
 
     <el-dialog v-model="dialogOpen" title="新建审计项目" width="460px">
       <el-form label-position="top">
         <el-form-item label="项目名称" required>
-          <el-input v-model="form.title" placeholder="2026 ISO 9001 年度供应商审计" />
+          <el-input v-model="form.title" placeholder="例如：2026 ISO 9001 年度供应商审计" />
         </el-form-item>
         <el-form-item label="目标供应商" required>
           <el-select v-model="form.supplier_id" class="w-full" placeholder="选择供应商">
@@ -73,10 +171,11 @@ onMounted(load)
         <el-button @click="dialogOpen = false">取消</el-button>
         <el-button
           type="primary"
-          :disabled="!form.title || !form.supplier_id"
+          :loading="submitting"
+          :disabled="!form.title.trim() || !form.supplier_id"
           @click="createProject"
         >
-          确定
+          确认创建
         </el-button>
       </template>
     </el-dialog>

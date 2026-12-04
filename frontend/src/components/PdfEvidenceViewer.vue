@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
- * Same-origin PDF.js Evidence Viewer with CanonicalProvenance v1 -> PageViewport
- * coordinate overlay (ADR-005, ADR-011).
- * Zero external CDN requests: worker, CMaps, and standard fonts served from /pdfjs/.
+ * Dark-chrome same-origin PDF.js Evidence Viewer with CanonicalProvenance v1 -> PageViewport
+ * coordinate overlay, smooth auto-scroll-to-highlight-center, Fit Width, and PageUp/PageDown
+ * navigation (ADR-005, ADR-011). Zero external CDN requests.
  */
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { apiFetchBinary } from '../api/client'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs'
@@ -42,19 +42,22 @@ const props = defineProps<{
   filename?: string
   highlightProvenance?: PdfOverlayProvenance | null
   highlightKey?: string | number | null
+  highlightLabel?: string | null
 }>()
 
 const pdfDoc = shallowRef<PDFDocumentProxy | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
+const scrollContainerRef = ref<HTMLElement | null>(null)
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const currentPage = ref(1)
 const totalPages = ref(0)
-const zoom = ref(1.2)
+const zoom = ref(1.15)
 const userRotation = ref(0)
 const viewportWidth = ref(0)
 const viewportHeight = ref(0)
 const pulseActive = ref(false)
+const fitWidthMode = ref(true)
 
 interface RenderedOverlayRect {
   left: number
@@ -77,20 +80,20 @@ const provenanceBanner = computed<{ type: 'warning' | 'info'; message: string } 
   if (p.contract_version && p.contract_version !== '1.0') {
     return {
       type: 'warning',
-      message: `Provenance contract version ${p.contract_version} differs from viewer v1.0; showing page-level fallback.`,
+      message: `坐标协议版本为 ${p.contract_version}，已自动回退至页级定位，请直接核对本页原文。`,
     }
   }
   if (p.precise_locatable === false) {
     return {
-      type: 'warning',
-      message: 'This evidence element cannot be precisely localized by bounding box; please inspect the page visually.',
+      type: 'info',
+      message: '该证据暂无精确框坐标，已自动定位至对应页码，请结合原文上下文核对。',
     }
   }
   if (p.needs_visual_review) {
-    const conf = typeof p.ocr_confidence === 'number' ? ` (${Math.round(p.ocr_confidence * 100)}%)` : ''
+    const conf = typeof p.ocr_confidence === 'number' ? `（识别置信度 ${Math.round(p.ocr_confidence * 100)}%）` : ''
     return {
       type: 'warning',
-      message: `OCR region flagged for visual review${conf} — verify numbers, dates, and seals directly against the rendered page.`,
+      message: `当前区域为待视觉核对 OCR 证据${conf}，请直接对照高亮原图核验日期、金额及印章。`,
     }
   }
   return null
@@ -129,12 +132,27 @@ async function loadDocument() {
     const targetPage = props.highlightProvenance?.page
     currentPage.value =
       targetPage && targetPage >= 1 && targetPage <= doc.numPages ? targetPage : 1
-    await renderCurrentPage()
+    if (fitWidthMode.value) {
+      await computeFitWidthScale()
+    }
+    await renderCurrentPage(true)
   } catch (err) {
-    loadError.value = err instanceof Error ? err.message : 'Failed to load PDF document'
+    loadError.value = err instanceof Error ? err.message : 'PDF 原文加载失败'
   } finally {
     loading.value = false
   }
+}
+
+async function computeFitWidthScale() {
+  const doc = pdfDoc.value
+  const container = scrollContainerRef.value
+  if (!doc || !container) return
+  const page = await doc.getPage(currentPage.value)
+  const effectiveRotation = (page.rotate + userRotation.value) % 360
+  const baseVp = page.getViewport({ scale: 1.0, rotation: effectiveRotation })
+  const available = Math.max(320, container.clientWidth - 48)
+  const nextScale = Math.max(0.7, Math.min(2.0, Math.round((available / baseVp.width) * 20) / 20))
+  zoom.value = nextScale
 }
 
 function computeOverlaysForPage(page: PDFPageProxy, viewport: pdfjsLib.PageViewport) {
@@ -151,8 +169,6 @@ function computeOverlaysForPage(page: PDFPageProxy, viewport: pdfjsLib.PageViewp
     return
   }
 
-  // CanonicalProvenance v1 stores coordinates relative to crop_box bottom_left.
-  // PDF.js PageViewport.convertToViewportRectangle expects raw PDF user-space coordinates.
   const cropBox = p.crop_box || (page.view as [number, number, number, number]) || [0, 0, 0, 0]
   const cx0 = cropBox[0] || 0
   const cy0 = cropBox[1] || 0
@@ -168,8 +184,8 @@ function computeOverlaysForPage(page: PDFPageProxy, viewport: pdfjsLib.PageViewp
     ])
     const left = Math.min(vx0, vx1)
     const top = Math.min(vy0, vy1)
-    const width = Math.max(Math.abs(vx1 - vx0), 6)
-    const height = Math.max(Math.abs(vy1 - vy0), 6)
+    const width = Math.max(Math.abs(vx1 - vx0), 8)
+    const height = Math.max(Math.abs(vy1 - vy0), 8)
 
     let polygonPoints: string | undefined
     if (reg.polygon && reg.polygon.length >= 3) {
@@ -195,7 +211,17 @@ function computeOverlaysForPage(page: PDFPageProxy, viewport: pdfjsLib.PageViewp
   renderedOverlays.value = rects
 }
 
-async function renderCurrentPage() {
+function scrollHighlightToCenter() {
+  const container = scrollContainerRef.value
+  const first = renderedOverlays.value[0]
+  if (!container || !first) return
+  const padTop = 24
+  const targetTop = Math.max(0, padTop + first.top + first.height / 2 - container.clientHeight / 2)
+  const targetLeft = Math.max(0, first.left + first.width / 2 - container.clientWidth / 2)
+  container.scrollTo({ top: targetTop, left: targetLeft, behavior: 'smooth' })
+}
+
+async function renderCurrentPage(shouldScrollToHighlight = false) {
   const doc = pdfDoc.value
   const canvas = canvasRef.value
   if (!doc || !canvas || currentPage.value < 1 || currentPage.value > doc.numPages) return
@@ -227,6 +253,10 @@ async function renderCurrentPage() {
   try {
     await renderTask.promise
     computeOverlaysForPage(page, viewport)
+    if (shouldScrollToHighlight) {
+      await nextTick()
+      scrollHighlightToCenter()
+    }
   } catch (err) {
     if (err instanceof Error && err.name === 'RenderingCancelledException') return
   } finally {
@@ -244,7 +274,14 @@ function goPage(delta: number) {
 }
 
 function adjustZoom(delta: number) {
+  fitWidthMode.value = false
   zoom.value = Math.max(0.6, Math.min(2.6, Math.round((zoom.value + delta) * 10) / 10))
+}
+
+async function fitToWidth() {
+  fitWidthMode.value = true
+  await computeFitWidthScale()
+  await renderCurrentPage(false)
 }
 
 function rotateClockwise() {
@@ -256,6 +293,19 @@ function openOriginal() {
     window.open(cachedBinaryUrl, '_blank', 'noopener')
   }
 }
+
+function onViewerKeydown(e: KeyboardEvent) {
+  if (e.isComposing) return
+  if (e.key === 'PageDown') {
+    e.preventDefault()
+    goPage(1)
+  } else if (e.key === 'PageUp') {
+    e.preventDefault()
+    goPage(-1)
+  }
+}
+
+defineExpose({ fitToWidth })
 
 watch(
   () => [props.documentId, props.versionId],
@@ -274,20 +324,20 @@ watch(
       if (currentPage.value !== targetPage) {
         currentPage.value = targetPage
       } else {
-        void renderCurrentPage()
+        void renderCurrentPage(true)
       }
       pulseActive.value = false
       requestAnimationFrame(() => {
         pulseActive.value = true
       })
     } else {
-      void renderCurrentPage()
+      void renderCurrentPage(true)
     }
   },
 )
 
 watch([currentPage, zoom, userRotation], () => {
-  void renderCurrentPage()
+  void renderCurrentPage(Boolean(props.highlightProvenance?.page === currentPage.value))
 })
 
 onBeforeUnmount(() => {
@@ -298,55 +348,86 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex flex-col h-full bg-slate-900 rounded-xl overflow-hidden border border-slate-800">
-    <!-- Viewer Toolbar -->
-    <div class="flex items-center justify-between px-4 py-2.5 bg-slate-950/90 border-b border-slate-800 text-slate-200 text-xs">
+  <div
+    tabindex="0"
+    class="flex flex-col h-full bg-[var(--sp-pdf-canvas)] rounded-xl overflow-hidden border border-slate-700/80 shadow-sm focus:outline-none"
+    @keydown="onViewerKeydown"
+  >
+    <!-- Dark Slate Viewer Chrome (#1E293B) -->
+    <div
+      class="h-11 shrink-0 flex items-center justify-between px-3.5 bg-[var(--sp-pdf-chrome)] border-b border-slate-700/80 text-slate-200 text-xs gap-2"
+    >
       <div class="flex items-center gap-2 min-w-0">
-        <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
-        <span class="font-medium truncate max-w-[240px]" :title="filename">
-          {{ filename || 'PDF Evidence Preview' }}
+        <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
+        <span class="font-medium text-slate-100 truncate max-w-[220px]" :title="filename">
+          {{ filename || 'PDF 原文预览' }}
         </span>
-        <span v-if="totalPages > 0" class="text-slate-400 tabular-nums">
-          · {{ currentPage }} / {{ totalPages }}
+        <span
+          v-if="totalPages > 0"
+          class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 tabular-nums text-[11px]"
+        >
+          {{ currentPage }} / {{ totalPages }}
         </span>
       </div>
-      <div class="flex items-center gap-1.5">
+
+      <div class="flex items-center gap-1 shrink-0">
         <button
           type="button"
-          class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer border-0"
+          class="w-7 h-7 rounded-md bg-slate-800/80 hover:bg-slate-700 disabled:opacity-35 text-slate-200 cursor-pointer border border-slate-700/70 flex items-center justify-center transition-colors"
           :disabled="currentPage <= 1"
+          title="上一页 (PageUp)"
           @click="goPage(-1)"
         >
           ‹
         </button>
         <button
           type="button"
-          class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer border-0"
+          class="w-7 h-7 rounded-md bg-slate-800/80 hover:bg-slate-700 disabled:opacity-35 text-slate-200 cursor-pointer border border-slate-700/70 flex items-center justify-center transition-colors"
           :disabled="currentPage >= totalPages"
+          title="下一页 (PageDown)"
           @click="goPage(1)"
         >
           ›
         </button>
+
         <span class="w-px h-4 bg-slate-700 mx-1"></span>
+
         <button
           type="button"
-          class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer border-0"
-          @click="adjustZoom(-0.2)"
+          class="w-7 h-7 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-200 cursor-pointer border border-slate-700/70 flex items-center justify-center transition-colors"
+          title="缩小"
+          @click="adjustZoom(-0.15)"
         >
           −
         </button>
-        <span class="w-11 text-center tabular-nums text-slate-300">{{ Math.round(zoom * 100) }}%</span>
+        <span class="w-11 text-center tabular-nums text-slate-300 text-[11px]">
+          {{ Math.round(zoom * 100) }}%
+        </span>
         <button
           type="button"
-          class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer border-0"
-          @click="adjustZoom(0.2)"
+          class="w-7 h-7 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-200 cursor-pointer border border-slate-700/70 flex items-center justify-center transition-colors"
+          title="放大"
+          @click="adjustZoom(0.15)"
         >
           +
         </button>
         <button
           type="button"
-          class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer border-0 ml-1"
-          title="Rotate 90°"
+          class="px-2 h-7 rounded-md cursor-pointer border text-[11px] transition-colors ml-0.5"
+          :class="
+            fitWidthMode
+              ? 'bg-blue-600/25 border-blue-500/50 text-blue-200'
+              : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700/70 text-slate-300'
+          "
+          title="适应宽度"
+          @click="fitToWidth"
+        >
+          适宽
+        </button>
+        <button
+          type="button"
+          class="px-2 h-7 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-300 cursor-pointer border border-slate-700/70 text-[11px] transition-colors"
+          title="顺时针旋转 90°"
           @click="rotateClockwise"
         >
           ↻ 90°
@@ -354,10 +435,10 @@ onBeforeUnmount(() => {
         <button
           v-if="cachedBinaryUrl"
           type="button"
-          class="px-2.5 py-1 rounded bg-blue-700 hover:bg-blue-600 text-white cursor-pointer border-0 ml-1"
+          class="px-2.5 h-7 rounded-md bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 cursor-pointer text-[11px] font-medium ml-1 transition-colors"
           @click="openOriginal"
         >
-          原件
+          已验快照 ↗
         </button>
       </div>
     </div>
@@ -365,29 +446,43 @@ onBeforeUnmount(() => {
     <!-- Fallback / OCR Visual Review Banner -->
     <div
       v-if="provenanceBanner"
-      class="px-4 py-2 text-xs flex items-center gap-2 border-b"
+      class="px-4 py-2 text-xs flex items-center gap-2 border-b shrink-0"
       :class="
         provenanceBanner.type === 'warning'
-          ? 'bg-amber-950/80 text-amber-200 border-amber-800/60'
-          : 'bg-blue-950/80 text-blue-200 border-blue-800/60'
+          ? 'bg-amber-950/90 text-amber-200 border-amber-700/60'
+          : 'bg-slate-800/95 text-slate-200 border-slate-700'
       "
     >
-      <span class="font-semibold">!</span>
+      <span
+        class="w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0"
+        :class="provenanceBanner.type === 'warning' ? 'bg-amber-500 text-slate-950' : 'bg-blue-500 text-white'"
+      >
+        !
+      </span>
       <span>{{ provenanceBanner.message }}</span>
     </div>
 
-    <!-- Scrollable PDF Canvas + Coordinate Overlay Layer -->
-    <div class="flex-1 overflow-auto p-6 flex justify-center items-start bg-slate-900">
-      <div v-if="loading" class="text-slate-400 text-sm py-20">Loading PDF via same-origin worker...</div>
-      <div v-else-if="loadError" class="text-rose-300 text-sm py-12 px-6 bg-rose-950/40 rounded-lg border border-rose-800/50">
+    <!-- Scrollable Dark PDF Canvas + Glowing Coordinate Overlay Layer -->
+    <div
+      ref="scrollContainerRef"
+      class="flex-1 overflow-auto p-6 flex justify-center items-start bg-[var(--sp-pdf-canvas)]"
+    >
+      <div v-if="loading" class="text-slate-300 text-xs py-24 flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-blue-400 animate-pulse"></span>
+        正在加载不可变 PDF 原文快照...
+      </div>
+      <div
+        v-else-if="loadError"
+        class="text-rose-200 text-xs py-6 px-5 bg-rose-950/60 rounded-xl border border-rose-800/60 max-w-sm text-center"
+      >
         {{ loadError }}
       </div>
-      <div v-else-if="!documentId" class="text-slate-400 text-sm py-20 text-center max-w-xs">
-        从左侧检索命中或文档列表中选择一份 PDF，即可在此查看原件并高亮精确证据坐标。
+      <div v-else-if="!documentId" class="text-slate-300/80 text-xs py-24 text-center max-w-xs leading-relaxed">
+        点击左侧任意证据引文按钮，即可自动跳转至对应版本、页码并居中高亮原文坐标。
       </div>
       <div
         v-else
-        class="relative shadow-2xl bg-white"
+        class="relative shadow-[0_14px_36px_rgba(15,23,42,0.45)] bg-white rounded-[2px]"
         :style="{ width: `${viewportWidth}px`, height: `${viewportHeight}px` }"
       >
         <canvas ref="canvasRef" class="block"></canvas>
@@ -404,18 +499,18 @@ onBeforeUnmount(() => {
               v-if="ov.polygonPoints"
               :points="ov.polygonPoints"
               :fill="
-                ov.sourceType === 'ocr'
-                  ? 'rgba(217, 119, 6, 0.24)'
+                ov.sourceType === 'ocr' || ov.needsVisualReview
+                  ? 'rgba(217, 119, 6, 0.22)'
                   : ov.sourceType === 'table_cell'
-                    ? 'rgba(5, 150, 105, 0.22)'
-                    : 'rgba(29, 78, 216, 0.20)'
+                    ? 'rgba(8, 122, 93, 0.20)'
+                    : 'rgba(36, 84, 214, 0.16)'
               "
               :stroke="
-                ov.sourceType === 'ocr'
+                ov.sourceType === 'ocr' || ov.needsVisualReview
                   ? '#d97706'
                   : ov.sourceType === 'table_cell'
-                    ? '#059669'
-                    : '#1d4ed8'
+                    ? '#087a5d'
+                    : '#2454d6'
               "
               stroke-width="2"
             />
@@ -425,27 +520,27 @@ onBeforeUnmount(() => {
               :y="ov.top"
               :width="ov.width"
               :height="ov.height"
-              rx="3"
+              rx="4"
               :fill="
-                ov.sourceType === 'ocr'
-                  ? 'rgba(217, 119, 6, 0.24)'
+                ov.sourceType === 'ocr' || ov.needsVisualReview
+                  ? 'rgba(217, 119, 6, 0.22)'
                   : ov.sourceType === 'table_cell'
-                    ? 'rgba(5, 150, 105, 0.22)'
-                    : 'rgba(29, 78, 216, 0.20)'
+                    ? 'rgba(8, 122, 93, 0.20)'
+                    : 'rgba(36, 84, 214, 0.16)'
               "
               :stroke="
-                ov.sourceType === 'ocr'
+                ov.sourceType === 'ocr' || ov.needsVisualReview
                   ? '#d97706'
                   : ov.sourceType === 'table_cell'
-                    ? '#059669'
-                    : '#1d4ed8'
+                    ? '#087a5d'
+                    : '#2454d6'
               "
               stroke-width="2"
             />
           </g>
         </svg>
 
-        <!-- Highlight Pulse Anchor Ring -->
+        <!-- Glowing Floating Provenance Tag + Pulse Ring -->
         <div
           v-for="(ov, idx) in renderedOverlays"
           :key="`ring-${idx}`"
@@ -456,13 +551,27 @@ onBeforeUnmount(() => {
             top: `${ov.top}px`,
             width: `${ov.width}px`,
             height: `${ov.height}px`,
+            boxShadow:
+              ov.sourceType === 'ocr' || ov.needsVisualReview
+                ? '0 0 14px rgba(217, 119, 6, 0.35)'
+                : '0 0 14px rgba(36, 84, 214, 0.32)',
           }"
         >
           <span
-            v-if="ov.sourceType === 'ocr' && ov.confidence !== null"
-            class="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-amber-600 text-white text-[10px] font-medium whitespace-nowrap shadow"
+            v-if="idx === 0"
+            class="absolute -top-6 right-0 px-2 py-0.5 rounded-full text-white text-[11px] font-medium whitespace-nowrap shadow-md"
+            :class="
+              ov.sourceType === 'ocr' || ov.needsVisualReview
+                ? 'bg-amber-600'
+                : 'bg-[var(--sp-brand)]'
+            "
           >
-            OCR {{ Math.round(ov.confidence * 100) }}%
+            <template v-if="ov.sourceType === 'ocr' || ov.needsVisualReview">
+              待核 OCR{{ ov.confidence !== null ? ` · ${Math.round(ov.confidence * 100)}%` : '' }}
+            </template>
+            <template v-else>
+              {{ highlightLabel || '原文已核验' }}
+            </template>
           </span>
         </div>
       </div>

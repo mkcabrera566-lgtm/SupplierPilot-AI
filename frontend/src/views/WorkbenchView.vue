@@ -15,9 +15,13 @@ import {
   type UploadDocumentResponse,
 } from '../api/client'
 import PdfEvidenceViewer, { type PdfOverlayProvenance } from '../components/PdfEvidenceViewer.vue'
+import SplitPane from '../components/SplitPane.vue'
 
 const { t } = useI18n()
 const route = useRoute()
+
+const splitPaneRef = ref<InstanceType<typeof SplitPane> | null>(null)
+const pdfViewerRef = ref<InstanceType<typeof PdfEvidenceViewer> | null>(null)
 
 const projects = ref<AuditProjectItem[]>([])
 const selectedProjectId = ref<string>('')
@@ -36,6 +40,7 @@ const parsedStructure = ref<ParsedStructureResponse | null>(null)
 const loadingStructure = ref(false)
 
 const highlightProvenance = ref<PdfOverlayProvenance | null>(null)
+const highlightLabel = ref<string>('')
 const highlightKey = ref(0)
 const selectedChunkId = ref<string | null>(null)
 
@@ -92,7 +97,7 @@ async function openDocument(docId: string, versionId: string, filename: string) 
     )
   } catch (err) {
     parsedStructure.value = null
-    ElMessage.error(err instanceof Error ? err.message : 'Failed to load parsed structure')
+    ElMessage.error(err instanceof Error ? err.message : '文档结构加载失败')
   } finally {
     loadingStructure.value = false
   }
@@ -113,30 +118,32 @@ async function runSearch(preset?: string) {
       },
     )
     if (searchResult.value.hits && searchResult.value.hits.length > 0) {
-      await selectHit(searchResult.value.hits[0])
+      await selectHit(searchResult.value.hits[0], false)
     }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : 'Search failed')
+    ElMessage.error(err instanceof Error ? err.message : '检索失败')
   } finally {
     searching.value = false
   }
 }
 
-async function selectHit(hit: SearchHitItem) {
+async function selectHit(hit: SearchHitItem, switchNarrowTab = true) {
   selectedChunkId.value = hit.chunk_id
   if (activeVersionId.value !== hit.document_version_id) {
     await openDocument(hit.document_id, hit.document_version_id, hit.original_filename)
   }
   highlightProvenance.value = (hit.provenance as unknown as PdfOverlayProvenance) || null
+  highlightLabel.value = hit.identifier_matches?.[0] || `检索命中 #${hit.ordinal}`
   highlightKey.value += 1
+  if (switchNarrowTab) splitPaneRef.value?.showRightTab()
 }
 
-function selectStructureChunk(
-  chunk: NonNullable<ParsedStructureResponse['chunks']>[number],
-) {
+function selectStructureChunk(chunk: NonNullable<ParsedStructureResponse['chunks']>[number]) {
   selectedChunkId.value = chunk.chunk_id
   highlightProvenance.value = (chunk.provenance as unknown as PdfOverlayProvenance) || null
+  highlightLabel.value = `切片 #${chunk.ordinal}`
   highlightKey.value += 1
+  splitPaneRef.value?.showRightTab()
 }
 
 function watchJob(jobId: string, docId: string, versionId: string, filename: string) {
@@ -146,7 +153,7 @@ function watchJob(jobId: string, docId: string, versionId: string, filename: str
     job_id: jobId,
     status: 'pending_admission',
     progress_pct: 5,
-    stage: 'pending_admission',
+    stage: '排队中',
     version: 0,
   }
   jobStreamCtrl = subscribeJobStream(
@@ -154,15 +161,12 @@ function watchJob(jobId: string, docId: string, versionId: string, filename: str
     async (ev) => {
       activeJob.value = ev
       if (ev.status === 'completed') {
-        ElMessage.success('文档解析与向量索引已完成，可以立即检索！')
+        ElMessage.success('文档解析与索引已完成，可以立即检索！')
         await loadProjectDetail()
         await openDocument(docId, versionId, filename)
       } else if (ev.status === 'failed') {
-        ElMessage.error(`解析失败: ${ev.error_detail || ev.error_code || 'Unknown error'}`)
+        ElMessage.error(`解析失败：${ev.error_detail || ev.error_code || '未知错误'}`)
       }
-    },
-    () => {
-      // Fallback gracefully if SSE closes early
     },
   )
 }
@@ -189,14 +193,14 @@ async function onUploadAndAttach(event: Event) {
       `/api/v1/projects/${selectedProjectId.value}/documents/${uploaded.version_id}`,
       { method: 'POST' },
     )
-    ElMessage.success('已上传并关联到当前项目，正在后台沙箱解析...')
+    ElMessage.success('已上传并关联到当前项目，后台正在解析…')
     await loadProjectDetail()
     await openDocument(uploaded.document_id, uploaded.version_id, file.name)
     if (uploaded.job_id) {
       watchJob(uploaded.job_id, uploaded.document_id, uploaded.version_id, file.name)
     }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : 'Upload failed')
+    ElMessage.error(err instanceof Error ? err.message : '上传失败')
   } finally {
     uploading.value = false
     input.value = ''
@@ -210,10 +214,10 @@ async function triggerReparse() {
       `/api/v1/documents/${activeDocId.value}/versions/${activeVersionId.value}/reparse`,
       { method: 'POST' },
     )
-    ElMessage.info('已提交新版本解析任务（历史解析记录保持不可变）')
+    ElMessage.info('已提交新版本解析任务')
     watchJob(res.job_id, activeDocId.value, activeVersionId.value, activeFilename.value)
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : 'Reparse failed')
+    ElMessage.error(err instanceof Error ? err.message : '重新解析失败')
   }
 }
 
@@ -221,9 +225,9 @@ async function cancelActiveJob() {
   if (!activeJob.value) return
   try {
     await apiFetch(`/api/v1/jobs/${activeJob.value.job_id}/cancel`, { method: 'POST' })
-    ElMessage.warning('已发送协作式取消请求')
+    ElMessage.warning('已发送取消请求')
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : 'Cancel failed')
+    ElMessage.error(err instanceof Error ? err.message : '取消失败')
   }
 }
 
@@ -238,6 +242,10 @@ function trackClass(track: string): string {
   if (track === 'exact_identifier') return 'sp-pill-success'
   if (track === 'lexical') return 'sp-pill-info'
   return 'sp-pill-warning'
+}
+
+function onSplitDragEnd() {
+  void pdfViewerRef.value?.fitToWidth()
 }
 
 watch(selectedProjectId, () => {
@@ -261,10 +269,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex flex-col h-[calc(100vh-56px)] bg-slate-50">
-    <!-- Top Context & Action Bar -->
-    <div class="px-5 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3 flex-wrap">
+  <div class="flex flex-col h-[calc(100vh-56px)] bg-[var(--sp-bg)]">
+    <!-- Compact Context Bar -->
+    <div
+      class="px-4 py-2.5 bg-white border-b border-[var(--sp-border)] flex flex-wrap items-center justify-between gap-3 shrink-0"
+    >
+      <div class="flex items-center gap-2.5 flex-wrap">
         <el-select
           v-model="selectedProjectId"
           :placeholder="t('workbench.selectProject')"
@@ -280,7 +290,7 @@ onBeforeUnmount(() => {
 
         <el-select
           :model-value="activeVersionId || ''"
-          placeholder="选择项目证据文档"
+          placeholder="选择项目文档"
           style="width: 240px"
           :disabled="activeLinkedDocs.length === 0"
           @change="(vid: string) => {
@@ -297,26 +307,21 @@ onBeforeUnmount(() => {
         </el-select>
 
         <label v-if="selectedProjectId" class="inline-block">
-          <input
-            type="file"
-            accept=".pdf,.docx,.xlsx,.xls"
-            class="hidden"
-            @change="onUploadAndAttach"
-          />
-          <el-button type="primary" :loading="uploading" tag="span">
+          <input type="file" accept=".pdf,.docx,.xlsx,.xls" class="hidden" @change="onUploadAndAttach" />
+          <el-button size="small" type="primary" :loading="uploading" tag="span">
             {{ t('workbench.uploadAttach') }}
           </el-button>
         </label>
 
-        <el-button v-if="activeVersionId" plain @click="triggerReparse">
+        <el-button v-if="activeVersionId" size="small" plain @click="triggerReparse">
           {{ t('workbench.reparse') }}
         </el-button>
       </div>
 
-      <!-- Real-Time SSE Parse Progress Pill -->
+      <!-- Parse Progress Indicator -->
       <div
         v-if="activeJob"
-        class="flex items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs"
+        class="flex items-center gap-2.5 px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-xs"
       >
         <span
           class="w-2 h-2 rounded-full"
@@ -328,8 +333,8 @@ onBeforeUnmount(() => {
                 : 'bg-blue-500 animate-pulse'
           "
         ></span>
-        <span class="font-medium text-slate-700">{{ activeJob.stage || activeJob.status }}</span>
-        <span class="tabular-nums text-slate-500">{{ activeJob.progress_pct }}%</span>
+        <span class="font-medium text-[var(--sp-ink)]">{{ activeJob.stage || activeJob.status }}</span>
+        <span class="tabular-nums text-[var(--sp-ink-muted)]">{{ activeJob.progress_pct }}%</span>
         <el-button
           v-if="!['completed', 'failed', 'cancelled'].includes(activeJob.status)"
           size="small"
@@ -342,274 +347,232 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Split-Screen Evidence Workbench -->
-    <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4">
-      <!-- Left Pane: 3-Track Hybrid Search & Parsed Structure (5 cols) -->
-      <div class="lg:col-span-5 flex flex-col min-h-0 sp-card overflow-hidden">
-        <!-- Search Input Box -->
-        <div class="p-4 border-b border-slate-200 bg-slate-50/70">
-          <form class="flex gap-2" @submit.prevent="runSearch()">
-            <el-input
-              v-model="query"
-              :placeholder="t('workbench.searchPlaceholder')"
-              clearable
-              @keyup.enter="runSearch()"
-            />
-            <el-button
-              type="primary"
-              :loading="searching"
-              :disabled="!selectedProjectId"
-              @click="runSearch()"
-            >
-              {{ t('workbench.searchBtn') }}
-            </el-button>
-          </form>
-          <div class="flex items-center gap-1.5 mt-2.5 flex-wrap text-xs">
-            <span class="text-slate-400">快捷检索：</span>
+    <!-- Draggable SplitPane (shared ergonomic foundation with Approvals) -->
+    <SplitPane
+      ref="splitPaneRef"
+      storage-key="sp_split_workbench_v1"
+      :default-ratio="40"
+      :min-left-px="360"
+      :min-right-px="460"
+      left-label="检索与结构"
+      right-label="原文预览"
+      @drag-end="onSplitDragEnd"
+    >
+      <template #left>
+        <div class="flex-1 min-h-0 flex flex-col sp-card overflow-hidden">
+          <!-- Search Bar -->
+          <div class="p-3.5 border-b border-[var(--sp-border)] bg-[var(--sp-surface-subtle)] shrink-0">
+            <form class="flex gap-2" @submit.prevent="runSearch()">
+              <el-input
+                v-model="query"
+                :placeholder="t('workbench.searchPlaceholder')"
+                clearable
+                @keyup.enter="runSearch()"
+              />
+              <el-button
+                type="primary"
+                :loading="searching"
+                :disabled="!selectedProjectId"
+                @click="runSearch()"
+              >
+                {{ t('workbench.searchBtn') }}
+              </el-button>
+            </form>
+            <div class="flex items-center gap-1.5 mt-2.5 flex-wrap text-xs">
+              <span class="text-[var(--sp-ink-subtle)]">快捷检索：</span>
+              <button
+                v-for="chip in ['ISO 9001:2015', 'CERT-2026-9901', '2027-12-31', 'ISO 14001']"
+                :key="chip"
+                type="button"
+                class="px-2 py-0.5 rounded-full bg-white hover:bg-[var(--sp-brand-soft)] text-[var(--sp-ink-muted)] hover:text-[var(--sp-brand)] border border-[var(--sp-border)] cursor-pointer text-[11px] transition-colors"
+                @click="runSearch(chip)"
+              >
+                {{ chip }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Tabs -->
+          <div class="flex border-b border-[var(--sp-border)] px-4 bg-white text-[13px] shrink-0">
             <button
-              v-for="chip in ['ISO 9001:2015', 'CERT-2026', '有效期', '质量管理体系']"
-              :key="chip"
               type="button"
-              class="px-2 py-0.5 rounded-full bg-white hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 cursor-pointer text-[11px]"
-              @click="runSearch(chip)"
+              class="py-2.5 px-3 border-0 border-b-2 bg-transparent cursor-pointer font-medium transition-colors"
+              :class="
+                activeTab === 'search'
+                  ? 'border-[var(--sp-brand)] text-[var(--sp-brand)]'
+                  : 'border-transparent text-[var(--sp-ink-muted)] hover:text-[var(--sp-ink)]'
+              "
+              @click="activeTab = 'search'"
             >
-              {{ chip }}
+              {{ t('workbench.tabSearch') }}
+              <span v-if="searchResult" class="ml-1 text-xs tabular-nums text-[var(--sp-ink-subtle)]">
+                ({{ searchResult.hits?.length || 0 }})
+              </span>
+            </button>
+            <button
+              type="button"
+              class="py-2.5 px-3 border-0 border-b-2 bg-transparent cursor-pointer font-medium transition-colors"
+              :class="
+                activeTab === 'structure'
+                  ? 'border-[var(--sp-brand)] text-[var(--sp-brand)]'
+                  : 'border-transparent text-[var(--sp-ink-muted)] hover:text-[var(--sp-ink)]'
+              "
+              @click="activeTab = 'structure'"
+            >
+              {{ t('workbench.tabStructure') }}
+              <span v-if="parsedStructure" class="ml-1 text-xs tabular-nums text-[var(--sp-ink-subtle)]">
+                ({{ parsedStructure.chunks?.length || 0 }})
+              </span>
             </button>
           </div>
-        </div>
 
-        <!-- Tabs: Search Hits / Parsed Structure -->
-        <div class="flex border-b border-slate-200 px-4 bg-white text-sm">
-          <button
-            type="button"
-            class="py-2.5 px-3 border-0 border-b-2 bg-transparent cursor-pointer font-medium transition-colors"
-            :class="
-              activeTab === 'search'
-                ? 'border-blue-700 text-blue-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            "
-            @click="activeTab = 'search'"
-          >
-            {{ t('workbench.tabSearch') }}
-            <span v-if="searchResult" class="ml-1 text-xs tabular-nums text-slate-400">
-              ({{ searchResult.hits?.length || 0 }})
-            </span>
-          </button>
-          <button
-            type="button"
-            class="py-2.5 px-3 border-0 border-b-2 bg-transparent cursor-pointer font-medium transition-colors"
-            :class="
-              activeTab === 'structure'
-                ? 'border-blue-700 text-blue-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            "
-            @click="activeTab = 'structure'"
-          >
-            {{ t('workbench.tabStructure') }}
-            <span v-if="parsedStructure" class="ml-1 text-xs tabular-nums text-slate-400">
-              ({{ parsedStructure.chunks?.length || 0 }})
-            </span>
-          </button>
-        </div>
-
-        <!-- Tab Content Scroll Area -->
-        <div class="flex-1 overflow-auto p-4 space-y-3">
-          <!-- TAB 1: Hybrid Search Hits -->
-          <template v-if="activeTab === 'search'">
-            <div
-              v-if="searchResult"
-              class="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-slate-100 text-slate-600"
-            >
-              <div class="flex items-center gap-2">
+          <!-- Tab Content -->
+          <div class="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-[var(--sp-bg)]">
+            <template v-if="activeTab === 'search'">
+              <div
+                v-if="searchResult"
+                class="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-white border border-[var(--sp-border)] text-[var(--sp-ink-muted)]"
+              >
                 <span
                   class="sp-pill"
-                  :class="
-                    searchResult.retrieval_status === 'complete'
-                      ? 'sp-pill-success'
-                      : 'sp-pill-warning'
-                  "
+                  :class="searchResult.retrieval_status === 'complete' ? 'sp-pill-success' : 'sp-pill-warning'"
                 >
-                  {{ searchResult.retrieval_status }}
+                  {{ searchResult.retrieval_status === 'complete' ? '覆盖完整' : '覆盖受限' }}
                 </span>
-                <span>策略: {{ searchResult.search_strategy }}</span>
-              </div>
-              <span class="tabular-nums">授权切片: {{ searchResult.authorized_chunk_count }}</span>
-            </div>
-
-            <div
-              v-if="!searchResult"
-              class="text-center py-14 px-6 text-slate-400 text-sm leading-relaxed"
-            >
-              {{ t('workbench.noHits') }}
-            </div>
-            <div
-              v-else-if="!(searchResult.hits && searchResult.hits.length)"
-              class="text-center py-14 px-6 text-slate-500 text-sm"
-            >
-              当前项目授权范围内未找到匹配切片（请确认文档已完成解析并关联到本项目）。
-            </div>
-
-            <div
-              v-for="hit in searchResult?.hits || []"
-              :key="hit.chunk_id"
-              class="p-3.5 rounded-xl border transition-all cursor-pointer"
-              :class="
-                selectedChunkId === hit.chunk_id
-                  ? 'border-blue-600 bg-blue-50/40 ring-1 ring-blue-600/20'
-                  : 'border-slate-200 bg-white hover:border-slate-300'
-              "
-              @click="selectHit(hit)"
-            >
-              <div class="flex items-center justify-between gap-2 mb-1.5">
-                <div class="font-medium text-xs text-slate-800 truncate">
-                  {{ hit.original_filename }}
-                  <span v-if="hit.provenance?.page" class="text-blue-700 ml-1 tabular-nums">
-                    P.{{ hit.provenance.page }}
-                  </span>
-                </div>
-                <span class="text-[11px] tabular-nums text-slate-400">
-                  RRF {{ hit.rrf_score.toFixed(4) }}
-                </span>
+                <span class="tabular-nums">授权切片 {{ searchResult.authorized_chunk_count }} 条</span>
               </div>
 
-              <div class="flex flex-wrap gap-1 mb-2">
-                <span
-                  v-for="tr in hit.matched_tracks"
-                  :key="tr"
-                  class="sp-pill text-[11px]"
-                  :class="trackClass(tr)"
-                >
-                  {{ trackLabel(tr) }}
-                </span>
-                <span
-                  v-for="idVal in hit.identifier_matches"
-                  :key="idVal"
-                  class="sp-pill sp-pill-neutral text-[11px] font-mono"
-                >
-                  {{ idVal }}
-                </span>
-                <span
-                  v-if="hit.ocr_confidence !== null && hit.ocr_confidence !== undefined"
-                  class="sp-pill sp-pill-warning text-[11px]"
-                >
-                  OCR {{ Math.round(hit.ocr_confidence * 100) }}%
-                </span>
+              <div v-if="!searchResult" class="text-center py-14 px-6 text-[var(--sp-ink-subtle)] text-xs leading-relaxed">
+                {{ t('workbench.noHits') }}
               </div>
-
-              <p class="text-xs text-slate-700 leading-relaxed m-0 line-clamp-4 whitespace-pre-wrap">
-                {{ hit.content }}
-              </p>
-
-              <div class="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-                <span>{{ hit.node_type }} · #{{ hit.ordinal }}</span>
-                <span class="text-blue-700 font-medium">{{ t('workbench.clickToLocate') }} →</span>
-              </div>
-            </div>
-          </template>
-
-          <!-- TAB 2: Parsed Structure & Tables -->
-          <template v-else>
-            <div v-if="loadingStructure" class="text-center py-12 text-slate-400 text-sm">
-              正在加载文档解析结构...
-            </div>
-            <div v-else-if="!parsedStructure" class="text-center py-12 text-slate-400 text-sm">
-              请先选择一份已关联到项目的证据文档。
-            </div>
-            <template v-else>
-              <div class="p-3 rounded-lg bg-slate-100 text-xs text-slate-600 space-y-1">
-                <div class="flex items-center justify-between">
-                  <span class="font-semibold text-slate-800">
-                    解析状态: {{ parsedStructure.parse_status }}
-                  </span>
-                  <span class="tabular-nums">页/表数: {{ parsedStructure.page_count }}</span>
-                </div>
-                <div v-if="parsedStructure.parser_name" class="text-[11px] text-slate-500">
-                  {{ parsedStructure.parser_name }} v{{ parsedStructure.parser_version }}
-                  <span v-if="parsedStructure.ocr_model_version">
-                    · {{ parsedStructure.ocr_model_version }}
-                  </span>
-                </div>
-                <div
-                  v-for="(w, i) in parsedStructure.warnings"
-                  :key="i"
-                  class="text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1"
-                >
-                  {{ w }}
-                </div>
-              </div>
-
               <div
-                v-for="chunk in parsedStructure.chunks"
-                :key="chunk.chunk_id"
-                class="p-3 rounded-lg border cursor-pointer transition-colors"
-                :class="
-                  selectedChunkId === chunk.chunk_id
-                    ? 'border-blue-600 bg-blue-50/40'
-                    : 'border-slate-200 bg-white hover:border-slate-300'
-                "
-                @click="selectStructureChunk(chunk)"
+                v-else-if="!(searchResult.hits && searchResult.hits.length)"
+                class="text-center py-14 px-6 text-[var(--sp-ink-muted)] text-xs"
               >
-                <div class="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-                  <span>
-                    #{{ chunk.ordinal }} · {{ chunk.node_type }}
-                    <span v-if="chunk.provenance?.page" class="text-blue-700 ml-1">
-                      P.{{ chunk.provenance.page }}
-                    </span>
-                  </span>
-                  <span v-if="chunk.provenance?.source_type">{{ chunk.provenance.source_type }}</span>
-                </div>
-                <div class="text-xs text-slate-700 whitespace-pre-wrap line-clamp-4">
-                  {{ chunk.content }}
-                </div>
+                当前项目授权范围内未找到匹配切片。
               </div>
-            </template>
-          </template>
-        </div>
-      </div>
 
-      <!-- Right Pane: PDF.js Coordinate Viewer or Structured Excel/DOCX Viewer (7 cols) -->
-      <div class="lg:col-span-7 min-h-0 flex flex-col">
+              <button
+                v-for="hit in searchResult?.hits || []"
+                :key="hit.chunk_id"
+                type="button"
+                class="w-full text-left p-3.5 rounded-xl border transition-all cursor-pointer block"
+                :class="
+                  selectedChunkId === hit.chunk_id
+                    ? 'border-[var(--sp-brand)] bg-[var(--sp-brand-soft)]/60 shadow-xs'
+                    : 'border-[var(--sp-border)] bg-white hover:border-slate-300'
+                "
+                @click="selectHit(hit)"
+              >
+                <div class="flex items-center justify-between gap-2 mb-1.5">
+                  <div class="font-medium text-xs text-[var(--sp-ink)] truncate">
+                    {{ hit.original_filename }}
+                    <span v-if="hit.provenance?.page" class="text-[var(--sp-brand)] ml-1 tabular-nums">
+                      · 第 {{ hit.provenance.page }} 页
+                    </span>
+                  </div>
+                  <span class="text-[11px] tabular-nums text-[var(--sp-ink-subtle)]">
+                    匹配度 {{ (hit.rrf_score * 100).toFixed(1) }}
+                  </span>
+                </div>
+
+                <div class="flex flex-wrap gap-1 mb-2">
+                  <span
+                    v-for="tr in hit.matched_tracks"
+                    :key="tr"
+                    class="sp-pill text-[11px]"
+                    :class="trackClass(tr)"
+                  >
+                    {{ trackLabel(tr) }}
+                  </span>
+                  <span
+                    v-for="idVal in hit.identifier_matches"
+                    :key="idVal"
+                    class="sp-pill sp-pill-neutral text-[11px] sp-mono"
+                  >
+                    {{ idVal }}
+                  </span>
+                </div>
+
+                <p class="text-xs text-[var(--sp-ink-muted)] leading-relaxed m-0 line-clamp-3 whitespace-pre-wrap">
+                  {{ hit.content }}
+                </p>
+              </button>
+            </template>
+
+            <template v-else>
+              <div v-if="loadingStructure" class="text-center py-12 text-[var(--sp-ink-subtle)] text-xs">
+                正在加载文档结构…
+              </div>
+              <div v-else-if="!parsedStructure" class="text-center py-12 text-[var(--sp-ink-subtle)] text-xs">
+                请先选择一份已关联到项目的证据文档。
+              </div>
+              <template v-else>
+                <button
+                  v-for="chunk in parsedStructure.chunks"
+                  :key="chunk.chunk_id"
+                  type="button"
+                  class="w-full text-left p-3 rounded-lg border cursor-pointer transition-colors block"
+                  :class="
+                    selectedChunkId === chunk.chunk_id
+                      ? 'border-[var(--sp-brand)] bg-[var(--sp-brand-soft)]/60'
+                      : 'border-[var(--sp-border)] bg-white hover:border-slate-300'
+                  "
+                  @click="selectStructureChunk(chunk)"
+                >
+                  <div class="flex items-center justify-between text-[11px] text-[var(--sp-ink-subtle)] mb-1">
+                    <span class="tabular-nums">
+                      #{{ chunk.ordinal }}
+                      <span v-if="chunk.provenance?.page" class="text-[var(--sp-brand)] ml-1">
+                        · 第 {{ chunk.provenance.page }} 页
+                      </span>
+                    </span>
+                    <span>{{ chunk.node_type }}</span>
+                  </div>
+                  <div class="text-xs text-[var(--sp-ink-muted)] whitespace-pre-wrap line-clamp-3">
+                    {{ chunk.content }}
+                  </div>
+                </button>
+              </template>
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <template #right>
         <PdfEvidenceViewer
           v-if="isPdfActive || !activeVersionId"
+          ref="pdfViewerRef"
           :document-id="activeDocId"
           :version-id="activeVersionId"
           :filename="activeFilename"
           :highlight-provenance="highlightProvenance"
+          :highlight-label="highlightLabel"
           :highlight-key="highlightKey"
         />
-
-        <!-- Structured Spreadsheet / DOCX Evidence Inspector for non-PDF files -->
-        <div
-          v-else
-          class="flex flex-col h-full sp-card overflow-hidden"
-        >
-          <div class="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-            <div>
-              <div class="font-semibold text-sm text-slate-800">{{ activeFilename }}</div>
-              <div class="text-xs text-slate-500">
-                结构化表格与单元格公式保真视图（缺失缓存显式标 missing，绝不静默转 0）
-              </div>
-            </div>
+        <div v-else class="flex flex-col h-full sp-card overflow-hidden">
+          <div class="px-4 py-3 border-b border-[var(--sp-border)] bg-[var(--sp-surface-subtle)] flex items-center justify-between">
+            <div class="font-semibold text-sm text-[var(--sp-ink)]">{{ activeFilename }}</div>
             <span class="sp-pill sp-pill-info">{{ parsedStructure?.parse_status || 'pending' }}</span>
           </div>
           <div class="flex-1 overflow-auto p-4 space-y-4">
-            <div v-if="!(parsedStructure?.tables && parsedStructure.tables.length)" class="text-sm text-slate-500 py-8 text-center">
-              暂无提取的结构化表格，请在左侧“文档解析结构”标签查看正文切片。
+            <div v-if="!(parsedStructure?.tables && parsedStructure.tables.length)" class="text-xs text-[var(--sp-ink-subtle)] py-10 text-center">
+              暂无结构化表格，可在左侧「文档结构」查看正文切片。
             </div>
             <div
               v-for="(tbl, tIdx) in parsedStructure?.tables || []"
               :key="String(tbl.table_id || tIdx)"
-              class="border border-slate-200 rounded-lg overflow-hidden"
+              class="border border-[var(--sp-border)] rounded-lg overflow-hidden"
             >
-              <div class="px-3 py-2 bg-slate-100 text-xs font-semibold text-slate-700 flex justify-between">
+              <div class="px-3 py-2 bg-slate-50 text-xs font-semibold text-[var(--sp-ink)] flex justify-between">
                 <span>{{ tbl.title || tbl.sheet_name || tbl.table_id }}</span>
-                <span class="tabular-nums text-slate-500">{{ tbl.row_count }} × {{ tbl.col_count }}</span>
+                <span class="tabular-nums text-[var(--sp-ink-subtle)]">{{ tbl.row_count }} × {{ tbl.col_count }}</span>
               </div>
-              <pre class="p-3 m-0 text-xs overflow-auto bg-white text-slate-700 font-mono leading-relaxed">{{ tbl.markdown_preview }}</pre>
+              <pre class="p-3 m-0 text-xs overflow-auto bg-white text-[var(--sp-ink-muted)] sp-mono leading-relaxed">{{ tbl.markdown_preview }}</pre>
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </template>
+    </SplitPane>
   </div>
 </template>
