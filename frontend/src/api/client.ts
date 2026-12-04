@@ -25,6 +25,11 @@ export type ApprovalQueueItem = components['schemas']['ApprovalQueueItem']
 export type ApprovalDetailResponse = components['schemas']['ApprovalDetailResponse']
 export type ApprovalDecisionResponse = components['schemas']['ApprovalDecisionResponse']
 export type TenantBudgetResponse = components['schemas']['TenantBudgetResponse']
+export type MemberItem = components['schemas']['MemberItem']
+export type ReportItemResponse = components['schemas']['ReportItemResponse']
+export type CapaActionItem = components['schemas']['CapaActionItem']
+export type CapaDetailResponse = components['schemas']['CapaDetailResponse']
+export type CapaSubmissionItem = components['schemas']['CapaSubmissionItem']
 
 export interface ProblemDetails {
   type?: string
@@ -171,6 +176,46 @@ export async function apiFetchBinary(
   return {
     data: await resp.arrayBuffer(),
     contentType: resp.headers.get('content-type') || 'application/octet-stream',
+  }
+}
+
+export async function downloadAuthenticatedBlob(
+  path: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const attempt = async () =>
+    fetch(path, {
+      method: 'GET',
+      credentials: 'include',
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+    })
+
+  let resp = await attempt()
+  if (resp.status === 401) {
+    const refreshed = await refreshAccessToken()
+    if (refreshed) {
+      resp = await attempt()
+    }
+  }
+  if (!resp.ok) {
+    throw await parseError(resp)
+  }
+
+  const disp = resp.headers.get('content-disposition') || ''
+  const match = disp.match(/filename="?([^"]+)"?/i)
+  const filename = match?.[1] || fallbackFilename
+
+  const blob = await resp.blob()
+  const url = URL.createObjectURL(blob)
+  try {
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 }
 

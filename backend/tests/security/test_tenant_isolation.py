@@ -40,6 +40,9 @@ TABLES = (
     "sod_exception_grants",
     "audit_reports",
     "run_stream_events",
+    "capa_actions",
+    "capa_submissions",
+    "capa_submission_evidence",
 )
 
 LANGGRAPH_TABLES = (

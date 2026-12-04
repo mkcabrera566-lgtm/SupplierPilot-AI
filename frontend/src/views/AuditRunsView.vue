@@ -4,16 +4,21 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   apiFetch,
+  downloadAuthenticatedBlob,
   subscribeRunStream,
   type AuditProjectItem,
   type AuditRunDetailResponse,
   type AuditRunSummary,
+  type MemberItem,
+  type ReportItemResponse,
   type RunFindingItem,
   type RunStreamEvent,
 } from '../api/client'
+import { useAuthStore } from '../stores/auth'
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 
 const projects = ref<AuditProjectItem[]>([])
 const selectedProjectId = ref('')
@@ -46,6 +51,31 @@ const overrideForm = ref({
   override_notes: '',
 })
 const overrideSubmitting = ref(false)
+
+// M4.1 Report Center & CAPA creation state
+const runReports = ref<ReportItemResponse[]>([])
+const exportingFormat = ref<'' | 'json' | 'pdf' | 'xlsx'>('')
+const tenantMembers = ref<MemberItem[]>([])
+const capaDialogOpen = ref(false)
+const capaSubmitting = ref(false)
+const capaTargetFinding = ref<RunFindingItem | null>(null)
+const capaForm = ref({
+  title: '',
+  description: '',
+  severity: 'high' as 'low' | 'medium' | 'high' | 'critical',
+  assignee_user_id: '',
+  due_date: '',
+})
+
+const latestJsonReport = computed(
+  () => runReports.value.find((r) => r.format === 'json') ?? null,
+)
+const latestPdfReport = computed(
+  () => runReports.value.find((r) => r.format === 'pdf') ?? null,
+)
+const latestXlsxReport = computed(
+  () => runReports.value.find((r) => r.format === 'xlsx') ?? null,
+)
 
 const filteredFindings = computed(() => {
   if (filterMode.value === 'needs_review') {
@@ -283,6 +313,15 @@ async function loadRunDetail(runId: string, attachStream = true) {
   ])
   runDetail.value = det
   findings.value = fnd
+  if (det.status === 'completed') {
+    try {
+      runReports.value = await apiFetch<ReportItemResponse[]>(`/api/v1/runs/${runId}/reports`)
+    } catch {
+      runReports.value = []
+    }
+  } else {
+    runReports.value = []
+  }
 
   if (attachStream) {
     if (['queued', 'running', 'resuming'].includes(det.status)) {
@@ -291,6 +330,95 @@ async function loadRunDetail(runId: string, attachStream = true) {
       disconnectStream()
       sseState.value = 'paused'
     }
+  }
+}
+
+async function exportAndDownloadReport(fmt: 'json' | 'pdf' | 'xlsx') {
+  if (!runDetail.value) return
+  exportingFormat.value = fmt
+  try {
+    let target = runReports.value.find((r) => r.format === fmt) ?? null
+    if (!target && fmt !== 'json') {
+      target = await apiFetch<ReportItemResponse>(
+        `/api/v1/runs/${runDetail.value.id}/reports/exports`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ format: fmt }),
+        },
+      )
+      runReports.value = await apiFetch<ReportItemResponse[]>(
+        `/api/v1/runs/${runDetail.value.id}/reports`,
+      )
+    }
+    if (!target) {
+      ElMessage.warning('暂无可下载的已签发报告')
+      return
+    }
+    await downloadAuthenticatedBlob(
+      `/api/v1/reports/${target.id}/download`,
+      target.filename || `audit_report_rev${target.report_revision}.${fmt}`,
+    )
+    ElMessage.success(`已导出并下载 ${fmt.toUpperCase()} 正式审计报告`)
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : `导出 ${fmt.toUpperCase()} 报告失败`)
+  } finally {
+    exportingFormat.value = ''
+  }
+}
+
+async function openCreateCapa(f: RunFindingItem) {
+  if (!latestJsonReport.value || !runDetail.value) {
+    ElMessage.warning('请等待正式审计报告签发后再发起 CAPA 整改')
+    return
+  }
+  capaTargetFinding.value = f
+  if (tenantMembers.value.length === 0 && auth.principal?.role === 'tenant_admin') {
+    try {
+      tenantMembers.value = await apiFetch<MemberItem[]>('/api/v1/iam/members')
+    } catch {
+      tenantMembers.value = []
+    }
+  }
+  const defaultDue = new Date(Date.now() + 14 * 86400 * 1000).toISOString().slice(0, 10)
+  capaForm.value = {
+    title: `[${f.item_code}] ${f.item_title} 整改项`,
+    description: f.summary || '',
+    severity: f.final_severity === 'critical' ? 'critical' : f.final_severity === 'major' ? 'high' : 'medium',
+    assignee_user_id: auth.principal?.user_id || '',
+    due_date: defaultDue,
+  }
+  capaDialogOpen.value = true
+}
+
+async function submitCreateCapa() {
+  if (!runDetail.value || !capaTargetFinding.value || !latestJsonReport.value) return
+  if (!capaForm.value.title.trim() || !capaForm.value.assignee_user_id.trim()) {
+    ElMessage.warning('请填写整改标题与责任人')
+    return
+  }
+  capaSubmitting.value = true
+  try {
+    await apiFetch(`/api/v1/projects/${runDetail.value.project_id}/capa`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        run_id: runDetail.value.id,
+        report_id: latestJsonReport.value.id,
+        finding_id: capaTargetFinding.value.finding_id,
+        title: capaForm.value.title.trim(),
+        description: capaForm.value.description.trim(),
+        severity: capaForm.value.severity,
+        assignee_user_id: capaForm.value.assignee_user_id.trim(),
+        due_date: capaForm.value.due_date || null,
+      }),
+    })
+    capaDialogOpen.value = false
+    ElMessage.success('CAPA 整改单已创建，可在「审计项目 → 整改闭环」中跟进与关闭')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '发起 CAPA 整改失败')
+  } finally {
+    capaSubmitting.value = false
   }
 }
 
@@ -557,6 +685,50 @@ onBeforeUnmount(disconnectStream)
               </div>
             </div>
 
+            <!-- Published Immutable Audit Report Center (M4.1) -->
+            <div
+              v-if="runDetail.status === 'completed' && latestJsonReport"
+              class="px-4 py-3 rounded-xl bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div class="space-y-0.5 min-w-0">
+                <div class="flex items-center gap-2 text-xs font-semibold text-emerald-900">
+                  <span>正式审计报告已不可变签发</span>
+                  <span class="sp-pill sp-pill-success tabular-nums">
+                    Rev.{{ latestJsonReport.report_revision }}
+                  </span>
+                </div>
+                <div class="text-[11px] text-emerald-800/80 sp-mono truncate">
+                  SHA-256: {{ latestJsonReport.content_sha256_hex.slice(0, 24) }}…
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="exportingFormat === 'pdf'"
+                  @click="exportAndDownloadReport('pdf')"
+                >
+                  {{ latestPdfReport ? '下载中文 PDF' : '生成并下载 PDF' }}
+                </el-button>
+                <el-button
+                  size="small"
+                  plain
+                  :loading="exportingFormat === 'xlsx'"
+                  @click="exportAndDownloadReport('xlsx')"
+                >
+                  {{ latestXlsxReport ? '下载 Excel' : '生成并下载 Excel' }}
+                </el-button>
+                <el-button
+                  size="small"
+                  text
+                  :loading="exportingFormat === 'json'"
+                  @click="exportAndDownloadReport('json')"
+                >
+                  JSON 原件
+                </el-button>
+              </div>
+            </div>
+
             <!-- Cross-Document Consistency Alert (if any) -->
             <div
               v-if="runDetail.consistency_warnings && runDetail.consistency_warnings.length > 0"
@@ -696,14 +868,25 @@ onBeforeUnmount(disconnectStream)
                   >
                     <div class="flex items-start justify-between gap-3">
                       <p class="text-xs text-[var(--sp-ink-muted)] m-0 leading-relaxed">{{ f.summary }}</p>
-                      <el-button
-                        v-if="['running', 'awaiting_approval'].includes(runDetail.status)"
-                        size="small"
-                        plain
-                        @click.stop="openOverride(f)"
-                      >
-                        人工覆写
-                      </el-button>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <el-button
+                          v-if="['running', 'awaiting_approval'].includes(runDetail.status)"
+                          size="small"
+                          plain
+                          @click.stop="openOverride(f)"
+                        >
+                          人工覆写
+                        </el-button>
+                        <el-button
+                          v-if="runDetail.status === 'completed' && latestJsonReport"
+                          size="small"
+                          type="warning"
+                          plain
+                          @click.stop="openCreateCapa(f)"
+                        >
+                          发起 CAPA 整改
+                        </el-button>
+                      </div>
                     </div>
 
                     <div v-if="f.citations && f.citations.length > 0" class="space-y-1.5">
@@ -828,6 +1011,57 @@ onBeforeUnmount(disconnectStream)
         <el-button @click="overrideDialogOpen = false" :disabled="overrideSubmitting">取消</el-button>
         <el-button type="primary" :loading="overrideSubmitting" @click="submitOverride">
           确认覆写
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- Create CAPA Modal (M4.1) -->
+    <el-dialog v-model="capaDialogOpen" title="发起 CAPA 整改单" width="500px">
+      <el-form label-position="top">
+        <el-form-item label="整改标题" required>
+          <el-input v-model="capaForm.title" />
+        </el-form-item>
+        <div class="grid grid-cols-2 gap-3">
+          <el-form-item label="严重程度">
+            <el-select v-model="capaForm.severity" class="w-full">
+              <el-option value="critical" label="极高风险" />
+              <el-option value="high" label="高风险" />
+              <el-option value="medium" label="中风险" />
+              <el-option value="low" label="低风险" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="整改截止日期">
+            <el-input v-model="capaForm.due_date" type="date" />
+          </el-form-item>
+        </div>
+        <el-form-item label="整改责任人" required>
+          <el-select
+            v-if="tenantMembers.length > 0"
+            v-model="capaForm.assignee_user_id"
+            class="w-full"
+            placeholder="选择租户成员"
+          >
+            <el-option
+              v-for="m in tenantMembers"
+              :key="m.user_id"
+              :label="`${m.display_name} (${m.email})`"
+              :value="m.user_id"
+            />
+          </el-select>
+          <el-input
+            v-else
+            v-model="capaForm.assignee_user_id"
+            placeholder="责任人用户 ID（默认为当前登录用户）"
+          />
+        </el-form-item>
+        <el-form-item label="问题描述与整改要求">
+          <el-input v-model="capaForm.description" type="textarea" :rows="3" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="capaDialogOpen = false" :disabled="capaSubmitting">取消</el-button>
+        <el-button type="primary" :loading="capaSubmitting" @click="submitCreateCapa">
+          创建整改单
         </el-button>
       </template>
     </el-dialog>

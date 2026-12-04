@@ -1337,6 +1337,7 @@ def _build_callbacks(
                     raise RuntimeError("Fencing generation lost or run cancelled during report finalization")
 
                 # Finding #15: Require identical content_sha256 on replay conflict!
+                # Note: audit_reports is SELECT+INSERT only for sp_app (immutable), so avoid FOR UPDATE.
                 existing_rep = (
                     await session.execute(
                         text(
@@ -1347,7 +1348,6 @@ def _build_callbacks(
                               AND run_id = :rid
                               AND report_revision = :rrev
                               AND format = 'json'
-                            FOR UPDATE
                             """
                         ),
                         {"tid": tid, "rid": rid, "rrev": report_rev},
@@ -1368,12 +1368,15 @@ def _build_callbacks(
                             """
                             INSERT INTO audit_reports (
                                 tenant_id, id, run_id, report_revision, approval_decision_id,
-                                format, storage_key, content_sha256
+                                format, storage_key, content_sha256,
+                                signed_digest_sha256, renderer_version, byte_size, mime_type, filename
                             )
                             VALUES (
                                 :tid, :rep_id, :rid, :rrev, :did,
-                                'json', :skey, :sha
+                                'json', :skey, :sha,
+                                :signed_sha, 'sp-report-json-v2', :bsize, 'application/json', :fname
                             )
+                            ON CONFLICT (tenant_id, run_id, report_revision, format) DO NOTHING
                             """
                         ),
                         {
@@ -1384,8 +1387,32 @@ def _build_callbacks(
                             "did": decision_id,
                             "skey": report_key,
                             "sha": report_sha,
+                            "signed_sha": bytes.fromhex(signed_digest_hex),
+                            "bsize": len(report_bytes),
+                            "fname": f"audit_report_rev{report_rev}.json",
                         },
                     )
+                    persisted_rep = (
+                        await session.execute(
+                            text(
+                                """
+                                SELECT id, content_sha256
+                                FROM audit_reports
+                                WHERE tenant_id = :tid
+                                  AND run_id = :rid
+                                  AND report_revision = :rrev
+                                  AND format = 'json'
+                                """
+                            ),
+                            {"tid": tid, "rid": rid, "rrev": report_rev},
+                        )
+                    ).mappings().one()
+                    if bytes(persisted_rep["content_sha256"]) != report_sha:
+                        await session.rollback()
+                        raise RuntimeError(
+                            f"Report digest mismatch on concurrent publish for run={rid} rev={report_rev}"
+                        )
+                    report_id = persisted_rep["id"]
 
                 if decision_id:
                     await session.execute(

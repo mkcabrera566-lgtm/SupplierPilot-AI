@@ -86,6 +86,8 @@ async def post_grant_sod_exception_route(
         granter_role=principal.role,
         payload=payload,
         request_id=getattr(request.state, "request_id", None),
+        expected_authz_version=principal.authz_version,
+        session_family_id=principal.session_family_id,
     )
 
 

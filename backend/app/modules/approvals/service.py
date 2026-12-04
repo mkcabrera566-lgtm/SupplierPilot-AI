@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.approval_package import build_canonical_approval_package
+from app.core.db.authz_guard import assert_live_authz_in_tx
 from app.core.db.tenant import tenant_transaction
 from app.core.ids import new_uuid7
 from app.modules.approvals.schemas import (
@@ -431,12 +432,16 @@ async def grant_sod_exception(
     granter_role: str,
     payload: GrantSodExceptionRequest,
     request_id: str | None,
+    expected_authz_version: int | None = None,
+    session_family_id: UUID | None = None,
 ) -> SodExceptionGrantResponse:
     """Independently issue a single-use, time-bounded SoD exception grant bound to (person, run, gate, digest)."""
     live_role = await _verify_live_authz(
         auth_session_factory,
         tenant_id=tenant_id,
         actor_user_id=granter_user_id,
+        expected_authz_version=expected_authz_version,
+        session_family_id=session_family_id,
     )
     if live_role not in _TENANT_WIDE_ROLES:
         raise HTTPException(
@@ -473,6 +478,16 @@ async def grant_sod_exception(
                 status_code=403,
                 detail="Granter must be independent of the run initiator and substantive editors",
             )
+
+        # Transactional live authz serialization lock held until COMMIT (closes M3 #19)
+        await assert_live_authz_in_tx(
+            session,
+            tenant_id=tenant_id,
+            user_id=granter_user_id,
+            expected_authz_version=expected_authz_version,
+            session_family_id=session_family_id,
+            allowed_roles=list(_TENANT_WIDE_ROLES),
+        )
 
         grant_id = new_uuid7()
         expires_at = datetime.now(UTC) + timedelta(minutes=payload.ttl_minutes)
@@ -962,16 +977,15 @@ async def submit_approval_decision(
                 validated_exception_grant_id=validated_grant_id,
             )
 
-            # Final authoritative sp_auth check while holding FOR UPDATE lock before commit (Finding #19)
-            live_role_final = await _verify_live_authz(
-                auth_session_factory,
+            # Transactional live authz serialization lock held until COMMIT (closes M3 #19)
+            await assert_live_authz_in_tx(
+                session,
                 tenant_id=tenant_id,
-                actor_user_id=actor_user_id,
+                user_id=actor_user_id,
                 expected_authz_version=expected_authz_version,
                 session_family_id=session_family_id,
+                allowed_roles=list(ALLOWED_APPROVER_ROLES),
             )
-            if live_role_final not in ALLOWED_APPROVER_ROLES:
-                raise HTTPException(status_code=403, detail="Approver role revoked prior to decision commit")
 
             # Conditional pending -> decided transition
             upd = await session.execute(

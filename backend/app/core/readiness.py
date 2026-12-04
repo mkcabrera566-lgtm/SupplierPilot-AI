@@ -20,6 +20,8 @@ COMPATIBLE_ALEMBIC_REVISIONS = frozenset(
         "0006_m3_audit_hitl_budget",
         "0007_m3_hardening",
         "0008_m3_pkg_immutability",
+        "0009_m4_authz_guard",
+        "0010_m4_reports_capa",
     }
 )
 

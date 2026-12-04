@@ -336,6 +336,27 @@ async def refresh_session_safe(
             raise HTTPException(status_code=401, detail="Invalid refresh token")
 
         if row["consumed_at"] is not None:
+            # Lock membership -> session_families in deterministic order matching sp_assert_live_authz
+            await session.execute(
+                text(
+                    """
+                    SELECT 1 FROM auth_memberships
+                    WHERE tenant_id = :tid AND user_id = :uid
+                    FOR UPDATE
+                    """
+                ),
+                {"tid": row["tenant_id"], "uid": row["user_id"]},
+            )
+            await session.execute(
+                text(
+                    """
+                    UPDATE auth_session_families
+                    SET status = 'revoked', revoked_at = COALESCE(revoked_at, now())
+                    WHERE family_id = :family_id
+                    """
+                ),
+                {"family_id": row["family_id"]},
+            )
             await session.execute(
                 text(
                     """
@@ -468,6 +489,26 @@ async def logout_session(
         await session.execute(
             text(
                 """
+                SELECT 1 FROM auth_memberships
+                WHERE tenant_id = :tid AND user_id = :uid
+                FOR UPDATE
+                """
+            ),
+            {"tid": row["tenant_id"], "uid": row["user_id"]},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE auth_session_families
+                SET status = 'revoked', revoked_at = COALESCE(revoked_at, now())
+                WHERE family_id = :family_id
+                """
+            ),
+            {"family_id": row["family_id"]},
+        )
+        await session.execute(
+            text(
+                """
                 UPDATE auth_refresh_tokens
                 SET revoked_at = COALESCE(revoked_at, now())
                 WHERE family_id = :family_id
@@ -561,7 +602,17 @@ async def update_member_access(
                 "uid": target_user_id,
             },
         )
-        # Immediately revoke all active refresh tokens for this tenant membership.
+        # Immediately revoke all active session families and refresh tokens for this tenant membership.
+        await session.execute(
+            text(
+                """
+                UPDATE auth_session_families
+                SET status = 'revoked', revoked_at = COALESCE(revoked_at, now())
+                WHERE tenant_id = :tid AND user_id = :uid AND status = 'active'
+                """
+            ),
+            {"tid": tenant_id, "uid": target_user_id},
+        )
         await session.execute(
             text(
                 """
@@ -616,6 +667,16 @@ async def _issue_session_tokens(
     csrf_token = generate_opaque_token(32)
     jti = str(new_uuid7())
     expires_at = datetime.now(UTC) + timedelta(days=settings.refresh_token_ttl_days)
+    await session.execute(
+        text(
+            """
+            INSERT INTO auth_session_families (family_id, tenant_id, user_id, status)
+            VALUES (:family_id, :tenant_id, :user_id, 'active')
+            ON CONFLICT (family_id) DO NOTHING
+            """
+        ),
+        {"family_id": family_id, "tenant_id": tenant_id, "user_id": user_id},
+    )
     await session.execute(
         text(
             """

@@ -3,6 +3,7 @@ import { ElMessage } from 'element-plus'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { apiFetch, type AuditProjectItem, type SupplierItem } from '../api/client'
+import CapaDrawer from '../components/CapaDrawer.vue'
 
 const router = useRouter()
 const projects = ref<AuditProjectItem[]>([])
@@ -11,6 +12,16 @@ const loading = ref(false)
 const submitting = ref(false)
 const dialogOpen = ref(false)
 const form = ref({ title: '', supplier_id: '' })
+
+const capaDrawerOpen = ref(false)
+const capaProjectId = ref('')
+const capaProjectTitle = ref('')
+
+function openCapa(project: AuditProjectItem) {
+  capaProjectId.value = project.id
+  capaProjectTitle.value = project.title
+  capaDrawerOpen.value = true
+}
 
 async function load() {
   loading.value = true
@@ -135,11 +146,14 @@ onMounted(load)
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="快捷入口" width="190" align="right">
+        <el-table-column label="快捷入口" width="270" align="right">
           <template #default="{ row }">
             <div class="flex justify-end gap-1.5">
               <el-button size="small" type="primary" plain @click="openRuns(row.id)">
                 审计任务
+              </el-button>
+              <el-button size="small" plain @click="openCapa(row)">
+                整改闭环
               </el-button>
               <el-button size="small" plain @click="openWorkbench(row.id)">
                 证据定位
@@ -179,5 +193,11 @@ onMounted(load)
         </el-button>
       </template>
     </el-dialog>
+
+    <CapaDrawer
+      v-model="capaDrawerOpen"
+      :project-id="capaProjectId"
+      :project-title="capaProjectTitle"
+    />
   </div>
 </template>

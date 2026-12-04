@@ -14,11 +14,13 @@ from app.core.readiness import ReadinessChecker
 from app.modules.approvals.router import router as approvals_router
 from app.modules.audits.router import router as audits_router
 from app.modules.audits.run_router import router as audit_runs_router
+from app.modules.capa.router import router as capa_router
 from app.modules.documents.router import router as documents_router
 from app.modules.governance.router import router as governance_router
 from app.modules.iam.router import router as iam_router
 from app.modules.jobs.router import router as jobs_router
 from app.modules.rag.router import router as rag_router
+from app.modules.reports.router import router as reports_router
 from app.modules.suppliers.router import router as suppliers_router
 
 
@@ -91,6 +93,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(audits_router)
     app.include_router(audit_runs_router)
     app.include_router(approvals_router)
+    app.include_router(reports_router)
+    app.include_router(capa_router)
     app.include_router(governance_router)
     app.include_router(rag_router)
     app.include_router(jobs_router)
