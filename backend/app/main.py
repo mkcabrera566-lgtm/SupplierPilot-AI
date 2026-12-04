@@ -1,7 +1,8 @@
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.adapters.embeddings.local_hash_embedding import LocalDeterministicEmbeddingAdapter
@@ -10,6 +11,7 @@ from app.core.body_limit import RequestBodyLimitMiddleware
 from app.core.config import Settings
 from app.core.db.engine import build_engine, build_session_factory
 from app.core.errors import install_error_handlers
+from app.core.metrics import MetricsRegistry, is_internal_metrics_client
 from app.core.readiness import ReadinessChecker
 from app.modules.approvals.router import router as approvals_router
 from app.modules.audits.router import router as audits_router
@@ -72,6 +74,24 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 await app_engine.dispose()
 
     app = FastAPI(title="SupplierPilot AI", version="0.1.0", lifespan=lifespan)
+    metrics_registry = MetricsRegistry()
+    app.state.metrics = metrics_registry
+
+    @app.middleware("http")
+    async def _observe_metrics(request: Request, call_next):
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        route = request.scope.get("route")
+        route_tpl = getattr(route, "path", "/unmatched") if route is not None else "/unmatched"
+        if route_tpl != "/metrics":
+            metrics_registry.observe_http(
+                method=request.method,
+                route_template=str(route_tpl),
+                status_code=response.status_code,
+                duration_s=time.perf_counter() - t0,
+            )
+        return response
+
     app.add_middleware(RequestBodyLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
@@ -116,9 +136,26 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             )
         return {"status": "ready", "dependencies": snap.details}
 
+    @app.get("/metrics", include_in_schema=False)
+    async def internal_metrics(request: Request):
+        client_host = request.client.host if request.client else None
+        forwarded = request.headers.get("x-forwarded-for") or request.headers.get("x-forwarded-host")
+        if not is_internal_metrics_client(client_host, forwarded):
+            raise HTTPException(status_code=404, detail="Not Found")
+        checker: ReadinessChecker = getattr(
+            request.app.state, "readiness_checker", ReadinessChecker(ttl_seconds=5.0)
+        )
+        snap = await checker.check(request.app.state)
+        body = metrics_registry.render_prometheus(ready=snap.ready)
+        return Response(
+            content=body,
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/v1/meta")
     def meta():
-        return {"name": "SupplierPilot AI", "phase": "m3"}
+        return {"name": "SupplierPilot AI", "phase": "m4"}
 
     return app
 

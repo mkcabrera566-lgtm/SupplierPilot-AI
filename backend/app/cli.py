@@ -21,16 +21,21 @@ if sys.platform == "win32":
 
 
 async def seed_dev() -> None:
+    """Idempotently seed demo-corp tenant and local dev accounts (fixes password mismatch on rerun)."""
     root = Path(__file__).resolve().parents[2]
     env_file = root / ".env"
     settings = Settings(_env_file=env_file if env_file.exists() else ".env")
     if settings.deploy_mode != "local":
         raise SystemExit("seed-dev is strictly forbidden outside DEPLOY_MODE=local")
 
-    password = os.environ.get("SEED_DEV_PASSWORD") or f"Dev-{secrets.token_urlsafe(12)}!"
-    pw_hash = hash_password(password)
+    explicit_pw = os.environ.get("SEED_DEV_PASSWORD", "").strip()
+    generated_pw = explicit_pw or f"Dev-{secrets.token_urlsafe(12)}!"
+    pw_hash = hash_password(generated_pw)
+
     engine = build_engine(settings.auth_db_url, pool_size=2, max_overflow=0)
     factory = build_session_factory(engine)
+    created_any_user = False
+    updated_existing_pw = False
     try:
         async with auth_transaction(factory) as session:
             tenant_id = await session.scalar(
@@ -60,6 +65,7 @@ async def seed_dev() -> None:
                 )
                 if uid is None:
                     uid = new_uuid7()
+                    created_any_user = True
                     await session.execute(
                         text(
                             """
@@ -69,10 +75,15 @@ async def seed_dev() -> None:
                         ),
                         {"id": uid, "email": email, "pw": pw_hash, "name": display_name},
                     )
+                elif explicit_pw:
+                    updated_existing_pw = True
+                    await session.execute(
+                        text("UPDATE auth_users SET password_hash = :pw, status = 'active' WHERE id = :id"),
+                        {"id": uid, "pw": pw_hash},
+                    )
+
                 exists = await session.scalar(
-                    text(
-                        "SELECT 1 FROM auth_memberships WHERE tenant_id = :tid AND user_id = :uid"
-                    ),
+                    text("SELECT 1 FROM auth_memberships WHERE tenant_id = :tid AND user_id = :uid"),
                     {"tid": tenant_id, "uid": uid},
                 )
                 if not exists:
@@ -85,9 +96,15 @@ async def seed_dev() -> None:
                         ),
                         {"tid": tenant_id, "uid": uid, "role": role},
                     )
+
         print("Seeded local tenant 'demo-corp' (admin@demo.local / auditor@demo.local / reviewer@demo.local).")
-        if not os.environ.get("SEED_DEV_PASSWORD"):
-            print(f"Generated dev password (set SEED_DEV_PASSWORD to override): {password}")
+        if explicit_pw:
+            action = "reset" if updated_existing_pw else "applied"
+            print(f"Explicit SEED_DEV_PASSWORD {action} for all demo-corp accounts.")
+        elif created_any_user:
+            print(f"Generated dev password for newly created accounts: {generated_pw}")
+        else:
+            print("All demo-corp accounts already existed; existing passwords preserved (set SEED_DEV_PASSWORD to reset).")
     finally:
         await engine.dispose()
 
