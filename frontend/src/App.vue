@@ -20,7 +20,9 @@ const navGroups = computed(() => [
     label: t('nav.sectionCore'),
     items: [
       { path: '/', label: t('nav.dashboard'), icon: 'grid' },
-      { path: '/workbench', label: t('nav.workbench'), icon: 'search', badge: 'M2' },
+      { path: '/workbench', label: t('nav.workbench'), icon: 'search' },
+      { path: '/runs', label: t('nav.runs'), icon: 'play', badge: 'M3' },
+      { path: '/approvals', label: t('nav.approvals'), icon: 'shield', badge: 'HITL' },
     ],
   },
   {

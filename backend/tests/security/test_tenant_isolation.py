@@ -27,6 +27,25 @@ TABLES = (
     "document_identifiers",
     "chunk_embeddings",
     "tenant_admission_quotas",
+    "tenant_budgets",
+    "tenant_egress_policies",
+    "audit_runs",
+    "llm_budget_reservations",
+    "checklist_evaluations",
+    "audit_findings",
+    "evidence_citations",
+    "missing_evidence_attestations",
+    "approval_requests",
+    "approval_decisions",
+    "sod_exception_grants",
+    "audit_reports",
+    "run_stream_events",
+)
+
+LANGGRAPH_TABLES = (
+    "checkpoints",
+    "checkpoint_blobs",
+    "checkpoint_writes",
 )
 
 
@@ -57,6 +76,19 @@ async def test_catalog(db):
                 )
             ).one()
             assert all(row), table
+        for lg_table in LANGGRAPH_TABLES:
+            lg_row = (
+                await c.execute(
+                    text("""SELECT c.relrowsecurity, c.relforcerowsecurity,
+                pg_get_userbyid(c.relowner) <> 'sp_app',
+                EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname='langgraph' AND p.tablename=c.relname AND 'sp_app'=ANY(p.roles)),
+                NOT has_table_privilege('sp_app',c.oid,'TRUNCATE'), NOT has_table_privilege('sp_auth',c.oid,'SELECT')
+                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='langgraph' AND c.relname=:name"""),
+                    {"name": lg_table},
+                )
+            ).one()
+            assert all(lg_row), f"langgraph.{lg_table}"
         assert await c.scalar(
             text("SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname='sp_app'")
         )

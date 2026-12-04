@@ -26,6 +26,9 @@ class CurrentPrincipal:
     display_name: str
     role: str
     authz_version: int
+    session_family_id: UUID | None = None
+    token_exp: int = 0
+    is_api_key: bool = False
 
 
 async def get_current_principal(request: Request) -> CurrentPrincipal:
@@ -50,6 +53,7 @@ async def get_current_principal(request: Request) -> CurrentPrincipal:
         tenant_id = UUID(str(claims["tid"]))
         session_family_id = UUID(str(claims["sid"]))
         token_authz_version = int(claims["authz_version"])
+        token_exp = int(claims.get("exp") or 0)
     except (jwt.PyJWTError, ValueError, TypeError) as exc:
         raise HTTPException(
             status_code=401,
@@ -115,6 +119,9 @@ async def get_current_principal(request: Request) -> CurrentPrincipal:
         display_name=row["display_name"],
         role=row["role"],
         authz_version=int(row["authz_version"]),
+        session_family_id=session_family_id,
+        token_exp=token_exp,
+        is_api_key=False,
     )
 
 

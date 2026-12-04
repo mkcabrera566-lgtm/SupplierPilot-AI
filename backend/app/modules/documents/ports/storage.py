@@ -35,6 +35,14 @@ class StoragePort(Protocol):
         max_bytes: int,
     ) -> StoredObjectMeta: ...
 
+    def put_stream_exclusive(
+        self,
+        key: str,
+        stream: BinaryIO,
+        *,
+        max_bytes: int,
+    ) -> StoredObjectMeta: ...
+
     def stat(self, key: str) -> int: ...
 
     def open_range_stream(

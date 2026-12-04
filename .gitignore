@@ -33,10 +33,10 @@ pnpm-debug.log*
 *.key
 
 # Local Storage & Runtime Data
-data/
-storage/
-uploads/
-logs/
+/data/
+/storage/
+/uploads/
+/logs/
 *.log
 *.sqlite3
 

@@ -18,6 +18,13 @@ export type HybridSearchResponse = components['schemas']['HybridSearchResponse']
 export type SearchHitItem = components['schemas']['SearchHitItem']
 export type JobStatusResponse = components['schemas']['JobStatusResponse']
 export type UploadDocumentResponse = components['schemas']['UploadDocumentResponse']
+export type AuditRunSummary = components['schemas']['AuditRunSummary']
+export type AuditRunDetailResponse = components['schemas']['AuditRunDetailResponse']
+export type RunFindingItem = components['schemas']['RunFindingItem']
+export type ApprovalQueueItem = components['schemas']['ApprovalQueueItem']
+export type ApprovalDetailResponse = components['schemas']['ApprovalDetailResponse']
+export type ApprovalDecisionResponse = components['schemas']['ApprovalDecisionResponse']
+export type TenantBudgetResponse = components['schemas']['TenantBudgetResponse']
 
 export interface ProblemDetails {
   type?: string
@@ -231,6 +238,82 @@ export function subscribeJobStream(
   }
   run().catch(() => {
     // AbortController cancellation is expected on terminal state or component unmount
+  })
+  return ctrl
+}
+
+export interface RunStreamEvent {
+  event: string
+  seq?: number
+  run_id?: string
+  status?: string
+  node?: string
+  item_code?: string
+  business_verdict?: string
+  citation_verification_status?: string
+  progress_pct?: number
+  reason?: string
+  snapshot_seq?: number
+}
+
+/**
+ * Subscribe to durable ordered audit run SSE stream (`/api/v1/stream/runs/{run_id}`)
+ * with Last-Event-ID replay & resync_required handling (ADR-011).
+ */
+export function subscribeRunStream(
+  runId: string,
+  onEvent: (ev: RunStreamEvent) => void,
+  onResyncRequired?: () => void,
+): AbortController {
+  const ctrl = new AbortController()
+  let lastSeq = 0
+  const run = async () => {
+    await fetchEventSource(`/api/v1/stream/runs/${runId}`, {
+      method: 'GET',
+      headers: {
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        ...(lastSeq > 0 ? { 'Last-Event-ID': String(lastSeq) } : {}),
+      },
+      credentials: 'include',
+      signal: ctrl.signal,
+      openWhenHidden: true,
+      async onopen(resp) {
+        if (resp.status === 401) {
+          const ok = await refreshAccessToken()
+          if (!ok) throw new Error('Unauthorized SSE')
+          throw new Error('RETRY_AFTER_REFRESH')
+        }
+        if (!resp.ok) throw new Error(`Run SSE open failed (${resp.status})`)
+      },
+      onmessage(msg) {
+        if (!msg.data) return
+        try {
+          const parsed = JSON.parse(msg.data) as Omit<RunStreamEvent, 'event'>
+          if (msg.id && Number(msg.id) > lastSeq) {
+            lastSeq = Number(msg.id)
+          }
+          if (msg.event === 'resync_required') {
+            onResyncRequired?.()
+            return
+          }
+          onEvent({ event: msg.event || 'message', ...parsed })
+          if (['run_completed', 'approval_ready'].includes(msg.event)) {
+            ctrl.abort()
+          }
+        } catch {
+          // Ignore keepalive frames
+        }
+      },
+      onerror(err) {
+        if (err instanceof Error && err.message === 'RETRY_AFTER_REFRESH') {
+          return 500
+        }
+        throw err
+      },
+    })
+  }
+  run().catch(() => {
+    // Expected on abort
   })
   return ctrl
 }

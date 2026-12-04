@@ -17,6 +17,9 @@ COMPATIBLE_ALEMBIC_REVISIONS = frozenset(
         "0003_m1_readiness_alembic_read",
         "0004_m1_upload_idempotency",
         "0005_m2_parsing_rag_queue",
+        "0006_m3_audit_hitl_budget",
+        "0007_m3_hardening",
+        "0008_m3_pkg_immutability",
     }
 )
 

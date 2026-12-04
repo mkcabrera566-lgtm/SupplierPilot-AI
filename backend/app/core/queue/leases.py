@@ -602,7 +602,14 @@ async def reconcile_expired_leases(
                 {"tid": tenant_id, "sid": step["id"]},
             )
             payload = dict(step["payload_json"] or {})
-            payload.update({"job_id": str(step["job_id"]), "step_id": str(step["id"])})
+            payload.update(
+                {
+                    "job_id": str(step["job_id"]),
+                    "step_id": str(step["id"]),
+                    "job_type": str(step["job_type"]),
+                    "step_key": str(step["step_key"]),
+                }
+            )
             await session.execute(
                 text(
                     """

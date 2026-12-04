@@ -18,6 +18,18 @@ const router = createRouter({
       meta: { requiresAuth: true, titleKey: 'nav.workbench', fullBleed: true },
     },
     {
+      path: '/runs',
+      name: 'runs',
+      component: () => import('../views/AuditRunsView.vue'),
+      meta: { requiresAuth: true, titleKey: 'nav.runs' },
+    },
+    {
+      path: '/approvals',
+      name: 'approvals',
+      component: () => import('../views/ApprovalsView.vue'),
+      meta: { requiresAuth: true, titleKey: 'nav.approvals', fullBleed: true },
+    },
+    {
       path: '/suppliers',
       name: 'suppliers',
       component: () => import('../views/SuppliersView.vue'),

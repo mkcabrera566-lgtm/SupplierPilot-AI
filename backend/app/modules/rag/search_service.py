@@ -124,8 +124,14 @@ async def hybrid_search_project(
     embedding_port: EmbeddingPort | None = None,
     reranker_port: RerankerPort | None = None,
     exact_threshold: int = EXACT_COSINE_CHUNK_THRESHOLD,
+    frozen_manifest_docs: list[dict] | None = None,
 ) -> HybridSearchResponse:
-    """Execute project-scoped 3-track hybrid search (Exact ID + Unified Lexical + Isolated Vector)."""
+    """Execute project-scoped 3-track hybrid search (Exact ID + Unified Lexical + Isolated Vector).
+
+    When `frozen_manifest_docs` is supplied (from an audit run's frozen manifest), retrieval strictly
+    intersects currently authorized active project documents WITH the exact frozen
+    `(version_id, parse_id, content_sha256)` tuples (Finding #8).
+    """
     warnings: list[str] = []
     retrieval_status = "complete"
     search_strategy = "lexical_only"
@@ -141,81 +147,222 @@ async def hybrid_search_project(
             actor_role=actor_role,
         )
 
-        # Resolve latest parse per active document_version attached to this project.
-        # Client-supplied document_version_ids may ONLY narrow the already-authorized scope.
+        # Resolve authorized parse scope. When `frozen_manifest_docs` is supplied, pin exact
+        # (version_id, parse_id, sha256_hex) tuples intersected with current active authorization.
         filter_vids = list(payload.document_version_ids) if payload.document_version_ids else None
+        frozen_vids: list[UUID] | None = None
+        frozen_pids: list[UUID] | None = None
+        frozen_sha_by_vid: dict[UUID, str] = {}
 
-        # ADR-006 coverage audit: inspect ALL active attached document versions to distinguish
-        # ingestion gaps (pending/partial/failed parses) from genuinely absent evidence!
-        coverage_rows = (
-            await session.execute(
-                text(
-                    """
-                    SELECT pdv.document_version_id,
-                           latest.parse_status
-                    FROM project_document_versions pdv
+        if frozen_manifest_docs is not None:
+            frozen_vids = []
+            frozen_pids = []
+            missing_parse_or_hash = 0
+            for fd in frozen_manifest_docs:
+                raw_vid = fd.get("version_id")
+                raw_pid = fd.get("parse_id")
+                raw_sha = str(fd.get("sha256_hex") or "").strip().lower()
+                if not raw_vid or not raw_sha:
+                    missing_parse_or_hash += 1
+                    continue
+                vid_u = UUID(str(raw_vid))
+                frozen_sha_by_vid[vid_u] = raw_sha
+                if not raw_pid or fd.get("parse_status") not in ("complete", "partial"):
+                    missing_parse_or_hash += 1
+                    continue
+                frozen_vids.append(vid_u)
+                frozen_pids.append(UUID(str(raw_pid)))
+                if fd.get("parse_status") == "partial":
+                    retrieval_status = "degraded"
+                    warnings.append(f"Frozen document version {vid_u} has partial parse status.")
+
+            if missing_parse_or_hash > 0:
+                if not frozen_vids:
+                    retrieval_status = "failed"
+                else:
+                    retrieval_status = "degraded"
+                warnings.append(
+                    f"Frozen manifest contains {missing_parse_or_hash} document(s) without complete parse/hash."
+                )
+
+            if not frozen_vids:
+                return HybridSearchResponse(
+                    project_id=project_id,
+                    query=payload.query,
+                    retrieval_status=retrieval_status,  # type: ignore[arg-type]
+                    search_strategy="exact_cosine",
+                    reranker_status="disabled",
+                    authorized_chunk_count=0,
+                    space_id=payload.space_id or (embedding_port.space_id if embedding_port else None),
+                    config_version=SEARCH_CONFIG_VERSION,
+                    warnings=warnings,
+                    hits=[],
+                )
+
+            # Verify live authorization & exact content_sha256 match for EVERY frozen tuple
+            live_rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT pdv.document_version_id, dv.content_sha256, dp.id AS parse_id, dp.parse_status
+                        FROM project_document_versions pdv
+                        JOIN document_versions dv
+                          ON dv.tenant_id = pdv.tenant_id AND dv.id = pdv.document_version_id
+                        JOIN documents d
+                          ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
+                        JOIN document_parses dp
+                          ON dp.tenant_id = dv.tenant_id
+                         AND dp.document_version_id = dv.id
+                         AND dp.id = ANY(CAST(:frozen_pids AS uuid[]))
+                        WHERE pdv.tenant_id = :tid
+                          AND pdv.project_id = :pid
+                          AND pdv.status = 'active'
+                          AND dv.upload_status = 'ready'
+                          AND d.deleted_at IS NULL
+                          AND pdv.document_version_id = ANY(CAST(:frozen_vids AS uuid[]))
+                        """
+                    ),
+                    {
+                        "tid": tenant_id,
+                        "pid": project_id,
+                        "frozen_vids": frozen_vids,
+                        "frozen_pids": frozen_pids,
+                    },
+                )
+            ).mappings().all()
+
+            verified_vids: list[UUID] = []
+            verified_pids: list[UUID] = []
+            expected_pairs = set(zip(frozen_vids, frozen_pids, strict=True))
+            for lr in live_rows:
+                vid_u = lr["document_version_id"]
+                pid_u = lr["parse_id"]
+                live_sha = bytes(lr["content_sha256"]).hex().lower()
+                if (vid_u, pid_u) in expected_pairs and frozen_sha_by_vid.get(vid_u) == live_sha:
+                    verified_vids.append(vid_u)
+                    verified_pids.append(pid_u)
+
+            if len(verified_vids) < len(frozen_vids):
+                warnings.append(
+                    f"Frozen manifest authorization/hash drift: {len(frozen_vids) - len(verified_vids)} document(s) revoked or hash-mismatched."
+                )
+                retrieval_status = "failed" if not verified_vids else "degraded"
+
+            if not verified_vids:
+                return HybridSearchResponse(
+                    project_id=project_id,
+                    query=payload.query,
+                    retrieval_status=retrieval_status,  # type: ignore[arg-type]
+                    search_strategy="exact_cosine",
+                    reranker_status="disabled",
+                    authorized_chunk_count=0,
+                    space_id=payload.space_id or (embedding_port.space_id if embedding_port else None),
+                    config_version=SEARCH_CONFIG_VERSION,
+                    warnings=warnings,
+                    hits=[],
+                )
+
+            scope_cte = """
+                WITH latest_parses AS (
+                    SELECT dp.document_version_id, dp.id AS parse_id
+                    FROM document_parses dp
+                    JOIN project_document_versions pdv
+                      ON pdv.tenant_id = dp.tenant_id
+                     AND pdv.document_version_id = dp.document_version_id
                     JOIN document_versions dv
-                      ON dv.tenant_id = pdv.tenant_id AND dv.id = pdv.document_version_id
+                      ON dv.tenant_id = dp.tenant_id
+                     AND dv.id = dp.document_version_id
                     JOIN documents d
-                      ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
-                    LEFT JOIN LATERAL (
-                        SELECT dp.parse_status
-                        FROM document_parses dp
-                        WHERE dp.tenant_id = pdv.tenant_id
-                          AND dp.document_version_id = pdv.document_version_id
-                        ORDER BY dp.created_at DESC
-                        LIMIT 1
-                    ) latest ON true
-                    WHERE pdv.tenant_id = :tid
+                      ON d.tenant_id = dv.tenant_id
+                     AND d.id = dv.document_id
+                    WHERE dp.tenant_id = :tid
                       AND pdv.project_id = :pid
                       AND pdv.status = 'active'
                       AND dv.upload_status = 'ready'
                       AND d.deleted_at IS NULL
-                      AND (CAST(:filter_vids AS uuid[]) IS NULL OR pdv.document_version_id = ANY(CAST(:filter_vids AS uuid[])))
-                    """
-                ),
-                {"tid": tenant_id, "pid": project_id, "filter_vids": filter_vids},
-            )
-        ).mappings().all()
+                      AND dp.parse_status IN ('complete', 'partial')
+                      AND dp.document_version_id = ANY(CAST(:verified_vids AS uuid[]))
+                      AND dp.id = ANY(CAST(:verified_pids AS uuid[]))
+                )
+            """
+            base_params = {
+                "tid": tenant_id,
+                "pid": project_id,
+                "verified_vids": verified_vids,
+                "verified_pids": verified_pids,
+            }
+        else:
+            # ADR-006 coverage audit: inspect ALL active attached document versions to distinguish
+            # ingestion gaps (pending/partial/failed parses) from genuinely absent evidence!
+            coverage_rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT pdv.document_version_id,
+                               latest.parse_status
+                        FROM project_document_versions pdv
+                        JOIN document_versions dv
+                          ON dv.tenant_id = pdv.tenant_id AND dv.id = pdv.document_version_id
+                        JOIN documents d
+                          ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
+                        LEFT JOIN LATERAL (
+                            SELECT dp.parse_status
+                            FROM document_parses dp
+                            WHERE dp.tenant_id = pdv.tenant_id
+                              AND dp.document_version_id = pdv.document_version_id
+                            ORDER BY dp.created_at DESC
+                            LIMIT 1
+                        ) latest ON true
+                        WHERE pdv.tenant_id = :tid
+                          AND pdv.project_id = :pid
+                          AND pdv.status = 'active'
+                          AND dv.upload_status = 'ready'
+                          AND d.deleted_at IS NULL
+                          AND (CAST(:filter_vids AS uuid[]) IS NULL OR pdv.document_version_id = ANY(CAST(:filter_vids AS uuid[])))
+                        """
+                    ),
+                    {"tid": tenant_id, "pid": project_id, "filter_vids": filter_vids},
+                )
+            ).mappings().all()
 
-        total_attached = len(coverage_rows)
-        failed_docs = sum(1 for r in coverage_rows if r["parse_status"] == "failed")
-        partial_docs = sum(1 for r in coverage_rows if r["parse_status"] == "partial")
-        pending_docs = sum(1 for r in coverage_rows if r["parse_status"] in (None, "pending", "running"))
-        if total_attached > 0 and failed_docs == total_attached:
-            retrieval_status = "failed"
-            warnings.append(f"Ingestion failed for all {failed_docs} attached document version(s).")
-        elif failed_docs > 0 or partial_docs > 0 or pending_docs > 0:
-            retrieval_status = "degraded"
-            warnings.append(
-                f"Ingestion coverage incomplete: {pending_docs} pending, {partial_docs} partial, {failed_docs} failed."
-            )
+            total_attached = len(coverage_rows)
+            failed_docs = sum(1 for r in coverage_rows if r["parse_status"] == "failed")
+            partial_docs = sum(1 for r in coverage_rows if r["parse_status"] == "partial")
+            pending_docs = sum(1 for r in coverage_rows if r["parse_status"] in (None, "pending", "running"))
+            if total_attached > 0 and failed_docs == total_attached:
+                retrieval_status = "failed"
+                warnings.append(f"Ingestion failed for all {failed_docs} attached document version(s).")
+            elif failed_docs > 0 or partial_docs > 0 or pending_docs > 0:
+                retrieval_status = "degraded"
+                warnings.append(
+                    f"Ingestion coverage incomplete: {pending_docs} pending, {partial_docs} partial, {failed_docs} failed."
+                )
 
-        scope_cte = """
-            WITH latest_parses AS (
-                SELECT DISTINCT ON (dp.document_version_id)
-                    dp.document_version_id, dp.id AS parse_id
-                FROM document_parses dp
-                JOIN project_document_versions pdv
-                  ON pdv.tenant_id = dp.tenant_id
-                 AND pdv.document_version_id = dp.document_version_id
-                JOIN document_versions dv
-                  ON dv.tenant_id = dp.tenant_id
-                 AND dv.id = dp.document_version_id
-                JOIN documents d
-                  ON d.tenant_id = dv.tenant_id
-                 AND d.id = dv.document_id
-                WHERE dp.tenant_id = :tid
-                  AND pdv.project_id = :pid
-                  AND pdv.status = 'active'
-                  AND dv.upload_status = 'ready'
-                  AND d.deleted_at IS NULL
-                  AND dp.parse_status IN ('complete', 'partial')
-                  AND (CAST(:filter_vids AS uuid[]) IS NULL OR dp.document_version_id = ANY(CAST(:filter_vids AS uuid[])))
-                ORDER BY dp.document_version_id, dp.created_at DESC
-            )
-        """
-        base_params = {"tid": tenant_id, "pid": project_id, "filter_vids": filter_vids}
+            scope_cte = """
+                WITH latest_parses AS (
+                    SELECT DISTINCT ON (dp.document_version_id)
+                        dp.document_version_id, dp.id AS parse_id
+                    FROM document_parses dp
+                    JOIN project_document_versions pdv
+                      ON pdv.tenant_id = dp.tenant_id
+                     AND pdv.document_version_id = dp.document_version_id
+                    JOIN document_versions dv
+                      ON dv.tenant_id = dp.tenant_id
+                     AND dv.id = dp.document_version_id
+                    JOIN documents d
+                      ON d.tenant_id = dv.tenant_id
+                     AND d.id = dv.document_id
+                    WHERE dp.tenant_id = :tid
+                      AND pdv.project_id = :pid
+                      AND pdv.status = 'active'
+                      AND dv.upload_status = 'ready'
+                      AND d.deleted_at IS NULL
+                      AND dp.parse_status IN ('complete', 'partial')
+                      AND (CAST(:filter_vids AS uuid[]) IS NULL OR dp.document_version_id = ANY(CAST(:filter_vids AS uuid[])))
+                    ORDER BY dp.document_version_id, dp.created_at DESC
+                )
+            """
+            base_params = {"tid": tenant_id, "pid": project_id, "filter_vids": filter_vids}
 
         authorized_count = int(
             await session.scalar(
