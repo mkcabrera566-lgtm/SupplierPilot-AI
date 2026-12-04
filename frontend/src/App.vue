@@ -36,30 +36,49 @@ const canViewApprovals = computed(() =>
   ['reviewer', 'audit_manager', 'tenant_admin'].includes(auth.principal?.role || ''),
 )
 
-const navGroups = computed(() => [
-  {
-    label: t('nav.sectionCore'),
-    items: [
-      { path: '/', label: t('nav.dashboard'), icon: 'dashboard' },
-      { path: '/runs', label: t('nav.runs'), icon: 'runs' },
-      {
-        path: '/approvals',
-        label: t('nav.approvals'),
-        icon: 'approvals',
-        count: pendingApprovalCount.value && pendingApprovalCount.value > 0 ? pendingApprovalCount.value : null,
-      },
-      { path: '/workbench', label: t('nav.workbench'), icon: 'workbench' },
-    ],
-  },
-  {
-    label: t('nav.sectionAssets'),
-    items: [
-      { path: '/projects', label: t('nav.projects'), icon: 'projects' },
-      { path: '/suppliers', label: t('nav.suppliers'), icon: 'suppliers' },
-      { path: '/documents', label: t('nav.documents'), icon: 'documents' },
-    ],
-  },
-])
+const canViewGovernance = computed(() =>
+  ['audit_manager', 'tenant_admin'].includes(auth.principal?.role || ''),
+)
+
+const navGroups = computed(() => {
+  const groups: Array<{
+    label: string
+    items: Array<{ path: string; label: string; icon: string; count?: number | null }>
+  }> = [
+    {
+      label: t('nav.sectionCore'),
+      items: [
+        { path: '/', label: t('nav.dashboard'), icon: 'dashboard' },
+        { path: '/runs', label: t('nav.runs'), icon: 'runs' },
+        {
+          path: '/approvals',
+          label: t('nav.approvals'),
+          icon: 'approvals',
+          count:
+            pendingApprovalCount.value && pendingApprovalCount.value > 0
+              ? pendingApprovalCount.value
+              : null,
+        },
+        { path: '/workbench', label: t('nav.workbench'), icon: 'workbench' },
+      ],
+    },
+    {
+      label: t('nav.sectionAssets'),
+      items: [
+        { path: '/projects', label: t('nav.projects'), icon: 'projects' },
+        { path: '/suppliers', label: t('nav.suppliers'), icon: 'suppliers' },
+        { path: '/documents', label: t('nav.documents'), icon: 'documents' },
+      ],
+    },
+  ]
+  if (canViewGovernance.value) {
+    groups.push({
+      label: t('nav.sectionGovernance'),
+      items: [{ path: '/governance', label: t('nav.governance'), icon: 'governance' }],
+    })
+  }
+  return groups
+})
 
 async function refreshPendingCount() {
   if (!auth.principal || !canViewApprovals.value) {
@@ -201,6 +220,10 @@ onMounted(() => {
                   <path d="M3 21h18" />
                   <path d="M5 21V7l8-4v18" />
                   <path d="M19 21V11l-6-4" />
+                </svg>
+                <svg v-else-if="item.icon === 'governance'" class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M12 2L4 5v6c0 5.5 3.4 9.7 8 11 4.6-1.3 8-5.5 8-11V5l-8-3z" />
+                  <path d="M12 8v4l2.5 2.5" />
                 </svg>
                 <svg v-else class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />

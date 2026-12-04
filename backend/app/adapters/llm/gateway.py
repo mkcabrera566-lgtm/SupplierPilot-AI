@@ -194,13 +194,16 @@ def _run_local_deterministic_evaluator(
     return output, RawProviderUsage(input_tokens=in_tok, output_tokens=out_tok, usage_status="reported")
 
 
-async def _load_tenant_egress(app_session_factory, settings: Settings, tenant_id: UUID) -> tuple[str, list[str], dict]:
+async def _load_tenant_egress(
+    app_session_factory, settings: Settings, tenant_id: UUID
+) -> tuple[str, list[str], dict, str, str]:
     async with tenant_transaction(app_session_factory, tenant_id) as session:
         row = (
             await session.execute(
                 text(
                     """
-                    SELECT data_egress_policy, allowed_providers, provider_configs_json
+                    SELECT data_egress_policy, allowed_providers, provider_configs_json,
+                           default_provider, default_model_version
                     FROM tenant_egress_policies
                     WHERE tenant_id = :tid
                     """
@@ -213,11 +216,15 @@ async def _load_tenant_egress(app_session_factory, settings: Settings, tenant_id
                 settings.llm_egress_policy,
                 ["local_deterministic", "openai_compatible"],
                 {},
+                "local_deterministic",
+                "sp-audit-rules-v1",
             )
         return (
             str(row["data_egress_policy"]),
             list(row["allowed_providers"] or []),
             dict(row["provider_configs_json"] or {}),
+            str(row["default_provider"] or "local_deterministic"),
+            str(row["default_model_version"] or "sp-audit-rules-v1"),
         )
 
 
@@ -226,8 +233,9 @@ def _decrypt_provider_key(cfgs: dict, provider: str, tenant_id: UUID, master_key
     if not isinstance(entry, dict) or not entry.get("api_key_enc_b64"):
         return None
     raw_enc = base64.b64decode(str(entry["api_key_enc_b64"]))
-    aad = f"{tenant_id}:egress_provider_key:{provider}".encode()
-    return decrypt_secret(raw_enc, master_key=master_key, aad=aad)
+    aad = f"{tenant_id}:egress_provider_key:{provider}"
+    plaintext, _key_ver = decrypt_secret(raw_enc, master_key_b64=master_key, aad=aad)
+    return plaintext
 
 
 class ModelGateway:
@@ -238,7 +246,12 @@ class ModelGateway:
         self._settings = settings
 
     def _resolve_provider_and_model(
-        self, request: ModelCallRequest, allowed_providers: list[str], cfgs: dict
+        self,
+        request: ModelCallRequest,
+        allowed_providers: list[str],
+        cfgs: dict,
+        default_provider: str = "local_deterministic",
+        default_model_version: str = "sp-audit-rules-v1",
     ) -> tuple[str, str, str | None]:
         if request.provider_override and request.model_override:
             prov = request.provider_override
@@ -246,12 +259,22 @@ class ModelGateway:
             base_url = cfgs.get(prov, {}).get("base_url") if isinstance(cfgs.get(prov), dict) else None
             return prov, mver, base_url
 
+        if default_provider and default_provider != "local_deterministic":
+            base_url = (
+                cfgs.get(default_provider, {}).get("base_url")
+                if isinstance(cfgs.get(default_provider), dict)
+                else None
+            )
+            return default_provider, default_model_version, base_url
+
         if (
             "openai_compatible" in allowed_providers
             and isinstance(cfgs.get("openai_compatible"), dict)
             and cfgs["openai_compatible"].get("base_url")
         ):
-            return "openai_compatible", "local-vllm", str(cfgs["openai_compatible"]["base_url"])
+            return "openai_compatible", default_model_version or "local-vllm", str(
+                cfgs["openai_compatible"]["base_url"]
+            )
         return "local_deterministic", "sp-audit-rules-v1", None
 
     async def _invoke_native_provider(
@@ -395,11 +418,15 @@ class ModelGateway:
         raise ValueError(f"Unsupported LLM provider: {provider}")
 
     async def _execute(self, request: ModelCallRequest) -> ModelCallResponse:
-        egress_policy, allowed_providers, cfgs = await _load_tenant_egress(
+        egress_policy, allowed_providers, cfgs, default_prov, default_model = await _load_tenant_egress(
             self._app_session_factory, self._settings, request.tenant_id
         )
         provider, model_version, base_url = self._resolve_provider_and_model(
-            request, allowed_providers, cfgs
+            request,
+            allowed_providers,
+            cfgs,
+            default_provider=default_prov,
+            default_model_version=default_model,
         )
 
         # 1. Fail-closed egress check BEFORE key decryption, budget reservation, or network I/O (Finding #5)

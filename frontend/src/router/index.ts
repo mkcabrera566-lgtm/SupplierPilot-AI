@@ -47,6 +47,12 @@ const router = createRouter({
       component: () => import('../views/DocumentsView.vue'),
       meta: { requiresAuth: true, titleKey: 'nav.documents' },
     },
+    {
+      path: '/governance',
+      name: 'governance',
+      component: () => import('../views/GovernanceView.vue'),
+      meta: { requiresAuth: true, titleKey: 'nav.governance' },
+    },
   ],
 })
 

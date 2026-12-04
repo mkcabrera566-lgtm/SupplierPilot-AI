@@ -201,6 +201,113 @@
         }
       }
     },
+    "/api/v1/iam/api-keys": {
+      "get": {
+        "tags": [
+          "iam"
+        ],
+        "summary": "Get Api Keys Route",
+        "operationId": "get_api_keys_route_api_v1_iam_api_keys_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ApiKeyItem"
+                  },
+                  "type": "array",
+                  "title": "Response Get Api Keys Route Api V1 Iam Api Keys Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "iam"
+        ],
+        "summary": "Post Create Api Key Route",
+        "operationId": "post_create_api_key_route_api_v1_iam_api_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApiKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateApiKeyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/iam/api-keys/{key_id}/revoke": {
+      "post": {
+        "tags": [
+          "iam"
+        ],
+        "summary": "Post Revoke Api Key Route",
+        "operationId": "post_revoke_api_key_route_api_v1_iam_api_keys__key_id__revoke_post",
+        "parameters": [
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Key Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyItem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/suppliers": {
       "get": {
         "tags": [
@@ -2096,6 +2203,7 @@
           "governance"
         ],
         "summary": "Get Budget",
+        "description": "Pure read-only monthly budget ledger snapshot (no implicit INSERT on GET).",
         "operationId": "get_budget_api_v1_governance_budget_get",
         "parameters": [
           {
@@ -2203,6 +2311,57 @@
         }
       }
     },
+    "/api/v1/governance/reconcile-unknown/{attempt_id}": {
+      "post": {
+        "tags": [
+          "governance"
+        ],
+        "summary": "Post Reconcile Unknown",
+        "operationId": "post_reconcile_unknown_api_v1_governance_reconcile_unknown__attempt_id__post",
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileUnknownRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/governance/egress-policy": {
       "get": {
         "tags": [
@@ -2247,6 +2406,116 @@
                 "schema": {
                   "$ref": "#/components/schemas/EgressPolicyResponse"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/governance/audit-events": {
+      "get": {
+        "tags": [
+          "governance"
+        ],
+        "summary": "Get Audit Events",
+        "operationId": "get_audit_events_api_v1_governance_audit_events_get",
+        "parameters": [
+          {
+            "name": "action_prefix",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action Prefix"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEventItem"
+                  },
+                  "title": "Response Get Audit Events Api V1 Governance Audit Events Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/governance/audit-events/export": {
+      "get": {
+        "tags": [
+          "governance"
+        ],
+        "summary": "Export Audit Events Jsonl",
+        "description": "Export tenant append-only audit log as NDJSON/JSONL with SHA-256 integrity header.",
+        "operationId": "export_audit_events_jsonl_api_v1_governance_audit_events_export_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 5000,
+              "minimum": 1,
+              "default": 1000,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -2547,6 +2816,86 @@
   },
   "components": {
     "schemas": {
+      "ApiKeyItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "public_id": {
+            "type": "string",
+            "title": "Public Id"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "public_id",
+          "scopes",
+          "expires_at",
+          "created_at"
+        ],
+        "title": "ApiKeyItem"
+      },
       "ApprovalCitationView": {
         "properties": {
           "citation_id": {
@@ -3188,6 +3537,87 @@
           "created_at"
         ],
         "title": "ApprovalQueueItem"
+      },
+      "AuditEventItem": {
+        "properties": {
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "actor_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Type"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "target_type": {
+            "type": "string",
+            "title": "Target Type"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "payload_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Payload Json"
+          }
+        },
+        "type": "object",
+        "required": [
+          "occurred_at",
+          "id",
+          "action",
+          "target_type"
+        ],
+        "title": "AuditEventItem"
       },
       "AuditProjectCreateRequest": {
         "properties": {
@@ -4947,6 +5377,133 @@
         ],
         "title": "ChunkDetailResponse"
       },
+      "CreateApiKeyRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 2,
+            "title": "Name"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "scopes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "runs:read",
+                "reports:meta:read"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Scopes"
+          },
+          "expires_in_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 1.0,
+            "title": "Expires In Days",
+            "default": 30
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "project_id",
+          "scopes"
+        ],
+        "title": "CreateApiKeyRequest"
+      },
+      "CreateApiKeyResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "public_id": {
+            "type": "string",
+            "title": "Public Id"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "plaintext_key": {
+            "type": "string",
+            "title": "Plaintext Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "public_id",
+          "scopes",
+          "expires_at",
+          "created_at",
+          "plaintext_key"
+        ],
+        "title": "CreateApiKeyResponse"
+      },
       "CreateCapaRequest": {
         "properties": {
           "run_id": {
@@ -5373,6 +5930,16 @@
             },
             "type": "array",
             "title": "Allowed Providers"
+          },
+          "default_provider": {
+            "type": "string",
+            "title": "Default Provider",
+            "default": "local_deterministic"
+          },
+          "default_model_version": {
+            "type": "string",
+            "title": "Default Model Version",
+            "default": "sp-audit-rules-v1"
           },
           "configured_endpoints": {
             "additionalProperties": {
@@ -6451,6 +7018,33 @@
           "project_role"
         ],
         "title": "ProjectMemberUpsertRequest"
+      },
+      "ReconcileUnknownRequest": {
+        "properties": {
+          "actual_input_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Actual Input Tokens",
+            "default": 0
+          },
+          "actual_output_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Actual Output Tokens",
+            "default": 0
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 2,
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "note"
+        ],
+        "title": "ReconcileUnknownRequest"
       },
       "ReparseResponse": {
         "properties": {
@@ -7548,6 +8142,20 @@
             },
             "type": "array",
             "title": "Allowed Providers"
+          },
+          "default_provider": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 2,
+            "title": "Default Provider",
+            "default": "local_deterministic"
+          },
+          "default_model_version": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 2,
+            "title": "Default Model Version",
+            "default": "sp-audit-rules-v1"
           },
           "provider_api_keys": {
             "additionalProperties": {

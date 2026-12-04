@@ -344,6 +344,27 @@ async def start_audit_run(
             manifest_canonical = json.dumps(frozen_manifest, sort_keys=True, separators=(",", ":")).encode()
             frozen_manifest["manifest_sha256_hex"] = hashlib.sha256(manifest_canonical).hexdigest()
 
+            egress_row = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT default_provider, default_model_version
+                        FROM tenant_egress_policies
+                        WHERE tenant_id = :tid
+                        """
+                    ),
+                    {"tid": tenant_id},
+                )
+            ).mappings().one_or_none()
+            selected_provider = (
+                str(egress_row["default_provider"]) if egress_row and egress_row.get("default_provider") else "local_deterministic"
+            )
+            selected_model_version = (
+                str(egress_row["default_model_version"])
+                if egress_row and egress_row.get("default_model_version")
+                else "sp-audit-rules-v1"
+            )
+
             run_id = new_uuid7()
             lg_ver = installed_langgraph_version()
             run_row = (
@@ -353,14 +374,16 @@ async def start_audit_run(
                         INSERT INTO audit_runs (
                             tenant_id, id, project_id, status, graph_version, state_schema_version,
                             langgraph_pkg_version, serializer_format_version, rules_version,
-                            prompt_version, model_config_version, frozen_manifest_json,
-                            budget_cap_usd, budget_cap_tokens, idempotency_key, request_hash, initiated_by
+                            prompt_version, model_config_version, selected_provider, selected_model_version,
+                            frozen_manifest_json, budget_cap_usd, budget_cap_tokens,
+                            idempotency_key, request_hash, initiated_by
                         )
                         VALUES (
                             :tid, :rid, :pid, 'queued', :gver, :sver,
                             :lgver, :ser_ver, 'rules-v1',
-                            'prompt-v1', :mver, CAST(:manifest AS jsonb),
-                            :bcap_usd, :bcap_tok, :ikey, :rhash, :actor
+                            'prompt-v1', :mver, :sprov, :smodel,
+                            CAST(:manifest AS jsonb), :bcap_usd, :bcap_tok,
+                            :ikey, :rhash, :actor
                         )
                         RETURNING id, project_id, status, graph_version, state_schema_version,
                                   rules_version, model_config_version, evaluation_revision, gate_revision,
@@ -378,6 +401,8 @@ async def start_audit_run(
                         "lgver": lg_ver,
                         "ser_ver": SERIALIZER_FORMAT_VERSION_V1,
                         "mver": payload.model_config_version,
+                        "sprov": selected_provider,
+                        "smodel": selected_model_version,
                         "manifest": json.dumps(frozen_manifest),
                         "bcap_usd": payload.budget_cap_usd,
                         "bcap_tok": payload.budget_cap_tokens,

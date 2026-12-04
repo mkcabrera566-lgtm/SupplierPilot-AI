@@ -7,6 +7,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
+from app.modules.iam.api_keys import (
+    ApiKeyItem,
+    CreateApiKeyRequest,
+    CreateApiKeyResponse,
+    create_api_key,
+    list_api_keys,
+    revoke_api_key,
+)
 from app.modules.iam.csrf import (
     require_csrf_header,
     verify_bootstrap_origin,
@@ -183,5 +191,43 @@ async def patch_member(
         actor_user_id=principal.user_id,
         role=payload.role,
         status=payload.status,
+        request_id=getattr(request.state, "request_id", None),
+    )
+
+
+@router.get("/api/v1/iam/api-keys", response_model=list[ApiKeyItem])
+async def get_api_keys_route(
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
+):
+    return await list_api_keys(_auth_factory(request), tenant_id=principal.tenant_id)
+
+
+@router.post("/api/v1/iam/api-keys", response_model=CreateApiKeyResponse, status_code=201)
+async def post_create_api_key_route(
+    payload: CreateApiKeyRequest,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
+):
+    return await create_api_key(
+        _auth_factory(request),
+        tenant_id=principal.tenant_id,
+        actor_user_id=principal.user_id,
+        payload=payload,
+        request_id=getattr(request.state, "request_id", None),
+    )
+
+
+@router.post("/api/v1/iam/api-keys/{key_id}/revoke", response_model=ApiKeyItem)
+async def post_revoke_api_key_route(
+    key_id: UUID,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
+):
+    return await revoke_api_key(
+        _auth_factory(request),
+        tenant_id=principal.tenant_id,
+        key_id=key_id,
+        actor_user_id=principal.user_id,
         request_id=getattr(request.state, "request_id", None),
     )

@@ -22,6 +22,8 @@ COMPATIBLE_ALEMBIC_REVISIONS = frozenset(
         "0008_m3_pkg_immutability",
         "0009_m4_authz_guard",
         "0010_m4_reports_capa",
+        "0011_m4_model_config",
+        "0012_m4_service_keys",
     }
 )
 

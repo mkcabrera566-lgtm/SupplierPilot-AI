@@ -1,10 +1,10 @@
-"""Governance schemas for budget ledger, LLM usage analytics, and egress policy (ADR-009)."""
+"""Governance schemas for budget ledger, LLM usage analytics, egress policy & audit logs (ADR-009, M4.2)."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -45,9 +45,17 @@ class LlmUsageRow(BaseModel):
     created_at: datetime
 
 
+class ReconcileUnknownRequest(BaseModel):
+    actual_input_tokens: int = Field(default=0, ge=0)
+    actual_output_tokens: int = Field(default=0, ge=0)
+    note: str = Field(..., min_length=2, max_length=500)
+
+
 class EgressPolicyResponse(BaseModel):
     data_egress_policy: Literal["private_network_only", "allow_configured"]
     allowed_providers: list[str]
+    default_provider: str = "local_deterministic"
+    default_model_version: str = "sp-audit-rules-v1"
     configured_endpoints: dict[str, dict] = Field(default_factory=dict)
     updated_at: datetime | None = None
 
@@ -55,5 +63,19 @@ class EgressPolicyResponse(BaseModel):
 class UpdateEgressPolicyRequest(BaseModel):
     data_egress_policy: Literal["private_network_only", "allow_configured"]
     allowed_providers: list[str] = Field(default_factory=lambda: ["local_deterministic", "openai_compatible"])
+    default_provider: str = Field(default="local_deterministic", min_length=2, max_length=64)
+    default_model_version: str = Field(default="sp-audit-rules-v1", min_length=2, max_length=128)
     provider_api_keys: dict[str, str] = Field(default_factory=dict)
     provider_base_urls: dict[str, str] = Field(default_factory=dict)
+
+
+class AuditEventItem(BaseModel):
+    occurred_at: datetime
+    id: UUID
+    actor_type: str | None = None
+    actor_id: UUID | None = None
+    action: str
+    target_type: str
+    target_id: UUID | None = None
+    request_id: str | None = None
+    payload_json: dict[str, Any] = Field(default_factory=dict)

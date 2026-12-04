@@ -74,12 +74,21 @@ async def get_project_runs_route(
     request: Request,
     principal: Annotated[CurrentPrincipal, Depends(get_current_principal)],
 ):
+    effective_role = principal.role
+    if principal.is_api_key:
+        if "runs:read" not in principal.api_key_scopes or principal.api_key_project_id != project_id:
+            raise HTTPException(
+                status_code=403,
+                detail="API key lacks 'runs:read' scope or is not bound to this project",
+            )
+        # Project binding verified above; allow scoped read-only listing
+        effective_role = "audit_manager"
     return await list_project_runs(
         _factory(request),
         tenant_id=principal.tenant_id,
         project_id=project_id,
         actor_user_id=principal.user_id,
-        actor_role=principal.role,
+        actor_role=effective_role,
     )
 
 

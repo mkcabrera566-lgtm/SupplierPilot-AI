@@ -144,6 +144,7 @@ async def list_run_reports(
     run_id: UUID,
     actor_user_id: UUID,
     actor_role: str,
+    api_key_project_id: UUID | None = None,
 ) -> list[ReportItemResponse]:
     async with tenant_transaction(app_session_factory, tenant_id) as session:
         run_row = (
@@ -154,13 +155,20 @@ async def list_run_reports(
         ).mappings().one_or_none()
         if run_row is None:
             raise HTTPException(status_code=404, detail="Audit run not found")
-        await _assert_project_access(
-            session,
-            tenant_id=tenant_id,
-            project_id=run_row["project_id"],
-            actor_user_id=actor_user_id,
-            actor_role=actor_role,
-        )
+        if api_key_project_id is not None:
+            if run_row["project_id"] != api_key_project_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="API key is not authorized for this run's project",
+                )
+        else:
+            await _assert_project_access(
+                session,
+                tenant_id=tenant_id,
+                project_id=run_row["project_id"],
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+            )
         rows = (
             await session.execute(
                 text(

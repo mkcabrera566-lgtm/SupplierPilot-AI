@@ -31,12 +31,18 @@ async def get_run_reports_route(
     principal: Annotated[CurrentPrincipal, Depends(get_current_principal)],
 ):
     app_f, _ = _app_deps(request)
+    if principal.is_api_key and "reports:meta:read" not in principal.api_key_scopes:
+        raise HTTPException(
+            status_code=403,
+            detail="API key lacks 'reports:meta:read' scope",
+        )
     return await list_run_reports(
         app_f,
         tenant_id=principal.tenant_id,
         run_id=run_id,
         actor_user_id=principal.user_id,
         actor_role=principal.role,
+        api_key_project_id=principal.api_key_project_id if principal.is_api_key else None,
     )
 
 

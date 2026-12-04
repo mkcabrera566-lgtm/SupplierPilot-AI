@@ -14,6 +14,7 @@ const messages = {
     nav: {
       sectionCore: '审计作业',
       sectionAssets: '档案与资料',
+      sectionGovernance: '安全与治理',
       dashboard: '工作台总览',
       workbench: '证据检索与定位',
       runs: '审计任务',
@@ -21,6 +22,7 @@ const messages = {
       projects: '审计项目',
       suppliers: '供应商档案',
       documents: '证据文档库',
+      governance: '系统治理',
     },
     roles: {
       tenant_admin: '企业管理员',
@@ -73,6 +75,7 @@ const messages = {
     nav: {
       sectionCore: 'Audit Operations',
       sectionAssets: 'Master Data',
+      sectionGovernance: 'Security & Governance',
       dashboard: 'Overview',
       workbench: 'Evidence Workbench',
       runs: 'Audit Runs',
@@ -80,6 +83,7 @@ const messages = {
       projects: 'Audit Projects',
       suppliers: 'Suppliers',
       documents: 'Documents',
+      governance: 'Governance',
     },
     roles: {
       tenant_admin: 'Tenant Admin',

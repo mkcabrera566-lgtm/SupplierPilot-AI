@@ -1,21 +1,32 @@
-"""Governance REST APIs: budget ledger, LLM usage, and AES-256-GCM egress policy (ADR-009, ADR-010)."""
+"""Governance REST APIs: read-only budget ledger, unknown reconciliation, egress policy & audit logs (M4.2)."""
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import text
 
 from app.core.db.tenant import tenant_transaction
 from app.core.ids import new_uuid7
 from app.core.security import encrypt_secret
-from app.modules.governance.budget_ledger import current_billing_period, update_tenant_budget_cap
+from app.modules.governance.budget_ledger import (
+    current_billing_period,
+    reconcile_unknown_reservation,
+    update_tenant_budget_cap,
+)
+from app.modules.governance.ports.llm import RawProviderUsage
 from app.modules.governance.schemas import (
+    AuditEventItem,
     EgressPolicyResponse,
     LlmUsageRow,
+    ReconcileUnknownRequest,
     TenantBudgetResponse,
     UpdateBudgetRequest,
     UpdateEgressPolicyRequest,
@@ -39,22 +50,13 @@ def _deps(request: Request):
 @router.get("/budget", response_model=TenantBudgetResponse)
 async def get_budget(
     request: Request,
-    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
+    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN_OR_MGR],
     billing_period: str | None = None,
 ):
+    """Pure read-only monthly budget ledger snapshot (no implicit INSERT on GET)."""
     factory, _ = _deps(request)
     period = billing_period or current_billing_period()
     async with tenant_transaction(factory, principal.tenant_id) as session:
-        await session.execute(
-            text(
-                """
-                INSERT INTO tenant_budgets (tenant_id, billing_period)
-                VALUES (:tid, :period)
-                ON CONFLICT (tenant_id, billing_period) DO NOTHING
-                """
-            ),
-            {"tid": principal.tenant_id, "period": period},
-        )
         row = (
             await session.execute(
                 text(
@@ -67,7 +69,7 @@ async def get_budget(
                 ),
                 {"tid": principal.tenant_id, "period": period},
             )
-        ).mappings().one()
+        ).mappings().one_or_none()
         unk = int(
             await session.scalar(
                 text(
@@ -80,6 +82,19 @@ async def get_budget(
             )
             or 0
         )
+        if row is None:
+            return TenantBudgetResponse(
+                billing_period=period,
+                cap_usd=Decimal("100.000000"),
+                cap_tokens=5_000_000,
+                settled_usd=Decimal("0.000000"),
+                reserved_usd=Decimal("0.000000"),
+                settled_tokens=0,
+                reserved_tokens=0,
+                unknown_count=unk,
+                overage_frozen=False,
+                updated_at=datetime.now(UTC),
+            )
         return TenantBudgetResponse(**dict(row), unknown_count=unk)
 
 
@@ -141,10 +156,37 @@ async def get_llm_usage(
         return [LlmUsageRow(**dict(r)) for r in rows]
 
 
+@router.post("/reconcile-unknown/{attempt_id}")
+async def post_reconcile_unknown(
+    attempt_id: UUID,
+    payload: ReconcileUnknownRequest,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
+):
+    factory, _ = _deps(request)
+    usage = RawProviderUsage(
+        input_tokens=payload.actual_input_tokens,
+        output_tokens=payload.actual_output_tokens,
+        usage_status="reported",
+    )
+    try:
+        res = await reconcile_unknown_reservation(
+            factory,
+            tenant_id=principal.tenant_id,
+            attempt_id=attempt_id,
+            authoritative_usage=usage,
+            reconciled_by=principal.user_id,
+            reconciliation_note=payload.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return res
+
+
 @router.get("/egress-policy", response_model=EgressPolicyResponse)
 async def get_egress_policy(
     request: Request,
-    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
+    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN_OR_MGR],
 ):
     factory, settings = _deps(request)
     async with tenant_transaction(factory, principal.tenant_id) as session:
@@ -152,7 +194,8 @@ async def get_egress_policy(
             await session.execute(
                 text(
                     """
-                    SELECT data_egress_policy, allowed_providers, provider_configs_json, updated_at
+                    SELECT data_egress_policy, allowed_providers, provider_configs_json,
+                           default_provider, default_model_version, updated_at
                     FROM tenant_egress_policies
                     WHERE tenant_id = :tid
                     """
@@ -164,6 +207,8 @@ async def get_egress_policy(
             return EgressPolicyResponse(
                 data_egress_policy=settings.llm_egress_policy,
                 allowed_providers=["local_deterministic", "openai_compatible"],
+                default_provider="local_deterministic",
+                default_model_version="sp-audit-rules-v1",
                 configured_endpoints={},
             )
         raw_cfgs = dict(row["provider_configs_json"] or {})
@@ -177,6 +222,8 @@ async def get_egress_policy(
         return EgressPolicyResponse(
             data_egress_policy=row["data_egress_policy"],
             allowed_providers=list(row["allowed_providers"] or []),
+            default_provider=str(row.get("default_provider") or "local_deterministic"),
+            default_model_version=str(row.get("default_model_version") or "sp-audit-rules-v1"),
             configured_endpoints=masked,
             updated_at=row["updated_at"],
         )
@@ -200,11 +247,12 @@ async def put_egress_policy(
         cfgs: dict[str, dict] = dict(existing["provider_configs_json"] or {}) if existing else {}
 
         for prov, base_url in payload.provider_base_urls.items():
-            cfgs.setdefault(prov, {})["base_url"] = base_url.strip()
+            if base_url.strip():
+                cfgs.setdefault(prov, {})["base_url"] = base_url.strip()
         for prov, secret_key in payload.provider_api_keys.items():
             if secret_key.strip():
-                aad = f"{principal.tenant_id}:egress_provider_key:{prov}".encode()
-                enc = encrypt_secret(secret_key.strip(), master_key=master_key, aad=aad)
+                aad = f"{principal.tenant_id}:egress_provider_key:{prov}"
+                enc = encrypt_secret(secret_key.strip(), master_key_b64=master_key, aad=aad)
                 cfgs.setdefault(prov, {})["api_key_enc_b64"] = base64.b64encode(enc).decode("ascii")
 
         row = (
@@ -212,22 +260,33 @@ async def put_egress_policy(
                 text(
                     """
                     INSERT INTO tenant_egress_policies (
-                        tenant_id, data_egress_policy, allowed_providers, provider_configs_json, updated_at
+                        tenant_id, data_egress_policy, allowed_providers,
+                        default_provider, default_model_version,
+                        provider_configs_json, updated_at
                     )
-                    VALUES (:tid, :pol, CAST(:provs AS text[]), CAST(:cfgs AS jsonb), clock_timestamp())
+                    VALUES (
+                        :tid, :pol, CAST(:provs AS text[]),
+                        :dprov, :dmod,
+                        CAST(:cfgs AS jsonb), clock_timestamp()
+                    )
                     ON CONFLICT (tenant_id)
                     DO UPDATE SET
                         data_egress_policy = EXCLUDED.data_egress_policy,
                         allowed_providers = EXCLUDED.allowed_providers,
+                        default_provider = EXCLUDED.default_provider,
+                        default_model_version = EXCLUDED.default_model_version,
                         provider_configs_json = EXCLUDED.provider_configs_json,
                         updated_at = clock_timestamp()
-                    RETURNING data_egress_policy, allowed_providers, provider_configs_json, updated_at
+                    RETURNING data_egress_policy, allowed_providers, default_provider,
+                              default_model_version, provider_configs_json, updated_at
                     """
                 ),
                 {
                     "tid": principal.tenant_id,
                     "pol": payload.data_egress_policy,
                     "provs": payload.allowed_providers,
+                    "dprov": payload.default_provider.strip(),
+                    "dmod": payload.default_model_version.strip(),
                     "cfgs": json.dumps(cfgs),
                 },
             )
@@ -254,6 +313,8 @@ async def put_egress_policy(
                     {
                         "data_egress_policy": payload.data_egress_policy,
                         "allowed_providers": payload.allowed_providers,
+                        "default_provider": payload.default_provider,
+                        "default_model_version": payload.default_model_version,
                     }
                 ),
             },
@@ -266,6 +327,94 @@ async def put_egress_policy(
         return EgressPolicyResponse(
             data_egress_policy=row["data_egress_policy"],
             allowed_providers=list(row["allowed_providers"] or []),
+            default_provider=str(row["default_provider"]),
+            default_model_version=str(row["default_model_version"]),
             configured_endpoints=masked,
             updated_at=row["updated_at"],
         )
+
+
+@router.get("/audit-events", response_model=list[AuditEventItem])
+async def get_audit_events(
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN_OR_MGR],
+    action_prefix: str | None = Query(default=None, max_length=64),
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    factory, _ = _deps(request)
+    async with tenant_transaction(factory, principal.tenant_id) as session:
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT occurred_at, id, actor_type, actor_id, action,
+                           target_type, target_id, request_id, payload_json
+                    FROM audit_events
+                    WHERE tenant_id = :tid
+                      AND (CAST(:prefix AS text) IS NULL OR action LIKE CAST(:prefix AS text) || '%')
+                    ORDER BY occurred_at DESC, id DESC
+                    LIMIT :lim
+                    """
+                ),
+                {"tid": principal.tenant_id, "prefix": action_prefix, "lim": limit},
+            )
+        ).mappings().all()
+        return [AuditEventItem(**dict(r)) for r in rows]
+
+
+@router.get("/audit-events/export")
+async def export_audit_events_jsonl(
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
+    limit: int = Query(default=1000, ge=1, le=5000),
+):
+    """Export tenant append-only audit log as NDJSON/JSONL with SHA-256 integrity header."""
+    factory, _ = _deps(request)
+    async with tenant_transaction(factory, principal.tenant_id) as session:
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT occurred_at, id, actor_type, actor_id, action,
+                           target_type, target_id, request_id, payload_json
+                    FROM audit_events
+                    WHERE tenant_id = :tid
+                    ORDER BY occurred_at DESC, id DESC
+                    LIMIT :lim
+                    """
+                ),
+                {"tid": principal.tenant_id, "lim": limit},
+            )
+        ).mappings().all()
+
+    lines = [
+        json.dumps(
+            {
+                "occurred_at": r["occurred_at"].isoformat(),
+                "id": str(r["id"]),
+                "actor_type": r["actor_type"],
+                "actor_id": str(r["actor_id"]) if r["actor_id"] else None,
+                "action": r["action"],
+                "target_type": r["target_type"],
+                "target_id": str(r["target_id"]) if r["target_id"] else None,
+                "request_id": r["request_id"],
+                "payload": r["payload_json"] or {},
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        for r in rows
+    ]
+    body = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+    digest = hashlib.sha256(body).hexdigest()
+    return Response(
+        content=body,
+        media_type="application/x-ndjson",
+        headers={
+            "Content-Disposition": 'attachment; filename="supplierpilot_audit_events.jsonl"',
+            "X-Export-SHA256": digest,
+            "X-Export-Row-Count": str(len(rows)),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )

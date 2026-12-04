@@ -123,6 +123,41 @@ export interface paths {
         patch: operations["patch_member_api_v1_iam_members__user_id__patch"];
         trace?: never;
     };
+    "/api/v1/iam/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Api Keys Route */
+        get: operations["get_api_keys_route_api_v1_iam_api_keys_get"];
+        put?: never;
+        /** Post Create Api Key Route */
+        post: operations["post_create_api_key_route_api_v1_iam_api_keys_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/iam/api-keys/{key_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Revoke Api Key Route */
+        post: operations["post_revoke_api_key_route_api_v1_iam_api_keys__key_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/suppliers": {
         parameters: {
             query?: never;
@@ -682,7 +717,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Budget */
+        /**
+         * Get Budget
+         * @description Pure read-only monthly budget ledger snapshot (no implicit INSERT on GET).
+         */
         get: operations["get_budget_api_v1_governance_budget_get"];
         /** Put Budget */
         put: operations["put_budget_api_v1_governance_budget_put"];
@@ -710,6 +748,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/governance/reconcile-unknown/{attempt_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Reconcile Unknown */
+        post: operations["post_reconcile_unknown_api_v1_governance_reconcile_unknown__attempt_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governance/egress-policy": {
         parameters: {
             query?: never;
@@ -721,6 +776,43 @@ export interface paths {
         get: operations["get_egress_policy_api_v1_governance_egress_policy_get"];
         /** Put Egress Policy */
         put: operations["put_egress_policy_api_v1_governance_egress_policy_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/governance/audit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Audit Events */
+        get: operations["get_audit_events_api_v1_governance_audit_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/governance/audit-events/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Audit Events Jsonl
+         * @description Export tenant append-only audit log as NDJSON/JSONL with SHA-256 integrity header.
+         */
+        get: operations["export_audit_events_jsonl_api_v1_governance_audit_events_export_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -868,6 +960,36 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ApiKeyItem */
+        ApiKeyItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Public Id */
+            public_id: string;
+            /** Project Id */
+            project_id?: string | null;
+            /** Scopes */
+            scopes: string[];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Revoked At */
+            revoked_at?: string | null;
+            /** Last Used At */
+            last_used_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** ApprovalCitationView */
         ApprovalCitationView: {
             /**
@@ -1154,6 +1276,35 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** AuditEventItem */
+        AuditEventItem: {
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Actor Type */
+            actor_type?: string | null;
+            /** Actor Id */
+            actor_id?: string | null;
+            /** Action */
+            action: string;
+            /** Target Type */
+            target_type: string;
+            /** Target Id */
+            target_id?: string | null;
+            /** Request Id */
+            request_id?: string | null;
+            /** Payload Json */
+            payload_json?: {
+                [key: string]: unknown;
+            };
         };
         /** AuditProjectCreateRequest */
         AuditProjectCreateRequest: {
@@ -1861,6 +2012,55 @@ export interface components {
             /** Ocr Confidence */
             ocr_confidence?: number | null;
         };
+        /** CreateApiKeyRequest */
+        CreateApiKeyRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Scopes */
+            scopes: ("runs:read" | "reports:meta:read")[];
+            /**
+             * Expires In Days
+             * @default 30
+             */
+            expires_in_days: number;
+        };
+        /** CreateApiKeyResponse */
+        CreateApiKeyResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Public Id */
+            public_id: string;
+            /** Project Id */
+            project_id?: string | null;
+            /** Scopes */
+            scopes: string[];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Revoked At */
+            revoked_at?: string | null;
+            /** Last Used At */
+            last_used_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Plaintext Key */
+            plaintext_key: string;
+        };
         /** CreateCapaRequest */
         CreateCapaRequest: {
             /**
@@ -2035,6 +2235,16 @@ export interface components {
             data_egress_policy: "private_network_only" | "allow_configured";
             /** Allowed Providers */
             allowed_providers: string[];
+            /**
+             * Default Provider
+             * @default local_deterministic
+             */
+            default_provider: string;
+            /**
+             * Default Model Version
+             * @default sp-audit-rules-v1
+             */
+            default_model_version: string;
             /** Configured Endpoints */
             configured_endpoints?: {
                 [key: string]: {
@@ -2503,6 +2713,21 @@ export interface components {
              */
             project_role: "manager" | "auditor" | "reviewer" | "viewer";
         };
+        /** ReconcileUnknownRequest */
+        ReconcileUnknownRequest: {
+            /**
+             * Actual Input Tokens
+             * @default 0
+             */
+            actual_input_tokens: number;
+            /**
+             * Actual Output Tokens
+             * @default 0
+             */
+            actual_output_tokens: number;
+            /** Note */
+            note: string;
+        };
         /** ReparseResponse */
         ReparseResponse: {
             /**
@@ -2930,6 +3155,16 @@ export interface components {
             data_egress_policy: "private_network_only" | "allow_configured";
             /** Allowed Providers */
             allowed_providers?: string[];
+            /**
+             * Default Provider
+             * @default local_deterministic
+             */
+            default_provider: string;
+            /**
+             * Default Model Version
+             * @default sp-audit-rules-v1
+             */
+            default_model_version: string;
             /** Provider Api Keys */
             provider_api_keys?: {
                 [key: string]: string;
@@ -3168,6 +3403,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MemberItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_keys_route_api_v1_iam_api_keys_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyItem"][];
+                };
+            };
+        };
+    };
+    post_create_api_key_route_api_v1_iam_api_keys_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateApiKeyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_revoke_api_key_route_api_v1_iam_api_keys__key_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyItem"];
                 };
             };
             /** @description Validation Error */
@@ -4528,6 +4847,41 @@ export interface operations {
             };
         };
     };
+    post_reconcile_unknown_api_v1_governance_reconcile_unknown__attempt_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attempt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReconcileUnknownRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_egress_policy_api_v1_governance_egress_policy_get: {
         parameters: {
             query?: never;
@@ -4568,6 +4922,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EgressPolicyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_audit_events_api_v1_governance_audit_events_get: {
+        parameters: {
+            query?: {
+                action_prefix?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEventItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_audit_events_jsonl_api_v1_governance_audit_events_export_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
