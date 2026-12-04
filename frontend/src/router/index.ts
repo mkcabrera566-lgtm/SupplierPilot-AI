@@ -30,6 +30,18 @@ const router = createRouter({
       meta: { requiresAuth: true, titleKey: 'nav.approvals', fullBleed: true },
     },
     {
+      path: '/templates',
+      name: 'templates',
+      component: () => import('../views/TemplatesView.vue'),
+      meta: { requiresAuth: true, titleKey: 'nav.templates' },
+    },
+    {
+      path: '/assets',
+      name: 'assets',
+      component: () => import('../views/AssetsHubView.vue'),
+      meta: { requiresAuth: true, titleKey: 'nav.assets' },
+    },
+    {
       path: '/suppliers',
       name: 'suppliers',
       component: () => import('../views/SuppliersView.vue'),

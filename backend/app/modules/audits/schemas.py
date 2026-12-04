@@ -100,3 +100,11 @@ class ProjectMemberResponse(BaseModel):
     user_id: UUID
     project_role: str
     granted_at: datetime
+
+
+class QuickSetupProjectRequest(BaseModel):
+    target_name: str = Field(..., min_length=1, max_length=200)
+    project_title: str = Field(..., min_length=1, max_length=200)
+    template_id: UUID | None = None
+    custom_items: list[ChecklistTemplateItemInput] | None = None
+    category: str | None = Field(default=None, max_length=120)

@@ -65,9 +65,8 @@ const navGroups = computed(() => {
     {
       label: t('nav.sectionAssets'),
       items: [
-        { path: '/projects', label: t('nav.projects'), icon: 'projects' },
-        { path: '/suppliers', label: t('nav.suppliers'), icon: 'suppliers' },
-        { path: '/documents', label: t('nav.documents'), icon: 'documents' },
+        { path: '/templates', label: t('nav.templates'), icon: 'templates' },
+        { path: '/assets', label: t('nav.assets'), icon: 'projects' },
       ],
     },
   ]
@@ -221,6 +220,11 @@ onMounted(() => {
                   <path d="M5 21V7l8-4v18" />
                   <path d="M19 21V11l-6-4" />
                 </svg>
+                <svg v-else-if="item.icon === 'templates'" class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                  <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                  <path d="M8 7h8M8 11h6" />
+                </svg>
                 <svg v-else-if="item.icon === 'governance'" class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <path d="M12 2L4 5v6c0 5.5 3.4 9.7 8 11 4.6-1.3 8-5.5 8-11V5l-8-3z" />
                   <path d="M12 8v4l2.5 2.5" />
@@ -278,10 +282,10 @@ onMounted(() => {
 
         <div class="flex items-center gap-3 shrink-0">
           <el-button
-            v-if="route.path !== '/runs' && route.path !== '/approvals'"
+            v-if="route.path !== '/' && route.path !== '/approvals'"
             size="small"
             type="primary"
-            @click="router.push('/runs')"
+            @click="router.push('/')"
           >
             + {{ t('app.startAudit') }}
           </el-button>

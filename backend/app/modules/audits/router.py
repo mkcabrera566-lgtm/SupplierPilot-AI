@@ -15,14 +15,17 @@ from app.modules.audits.schemas import (
     AuditTemplateItem,
     ProjectMemberResponse,
     ProjectMemberUpsertRequest,
+    QuickSetupProjectRequest,
 )
 from app.modules.audits.service import (
     attach_document_version,
+    bootstrap_preset_templates,
     create_project,
     create_template,
     get_project_detail,
     list_projects,
     list_templates,
+    quick_setup_project,
     revoke_document_version,
     upsert_project_member,
 )
@@ -59,6 +62,36 @@ async def create_template_route(
         _factory(request),
         tenant_id=principal.tenant_id,
         actor_user_id=principal.user_id,
+        payload=payload,
+        request_id=getattr(request.state, "request_id", None),
+    )
+
+
+@router.post("/api/v1/templates/bootstrap-presets", response_model=list[AuditTemplateItem])
+async def post_bootstrap_presets_route(
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_AUDITOR],
+):
+    return await bootstrap_preset_templates(
+        _factory(request),
+        tenant_id=principal.tenant_id,
+        actor_user_id=principal.user_id,
+        request_id=getattr(request.state, "request_id", None),
+    )
+
+
+@router.post("/api/v1/projects/quick-setup", response_model=AuditProjectDetail, status_code=201)
+async def post_quick_setup_project_route(
+    payload: QuickSetupProjectRequest,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_AUDITOR],
+):
+    return await quick_setup_project(
+        _factory(request),
+        getattr(request.app.state, "auth_session_factory", None),
+        tenant_id=principal.tenant_id,
+        actor_user_id=principal.user_id,
+        actor_role=principal.role,
         payload=payload,
         request_id=getattr(request.state, "request_id", None),
     )

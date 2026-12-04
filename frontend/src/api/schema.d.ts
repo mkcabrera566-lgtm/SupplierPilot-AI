@@ -315,6 +315,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/templates/bootstrap-presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Bootstrap Presets Route */
+        post: operations["post_bootstrap_presets_route_api_v1_templates_bootstrap_presets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/quick-setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Quick Setup Project Route */
+        post: operations["post_quick_setup_project_route_api_v1_projects_quick_setup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects": {
         parameters: {
             query?: never;
@@ -854,6 +888,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Project Ask */
+        post: operations["post_project_ask_api_v1_projects__project_id__ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{job_id}": {
         parameters: {
             query?: never;
@@ -1276,6 +1327,67 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** AskCitationItem */
+        AskCitationItem: {
+            /** Index */
+            index: number;
+            /**
+             * Chunk Id
+             * Format: uuid
+             */
+            chunk_id: string;
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /**
+             * Document Version Id
+             * Format: uuid
+             */
+            document_version_id: string;
+            /** Original Filename */
+            original_filename: string;
+            /** Page No */
+            page_no?: number | null;
+            /** Source Type */
+            source_type: string;
+            /** Excerpt */
+            excerpt: string;
+            /** Provenance */
+            provenance: {
+                [key: string]: unknown;
+            };
+            /** Score */
+            score: number;
+        };
+        /** AskEvidenceRequest */
+        AskEvidenceRequest: {
+            /** Question */
+            question: string;
+            /**
+             * Top K
+             * @default 6
+             */
+            top_k: number;
+        };
+        /** AskEvidenceResponse */
+        AskEvidenceResponse: {
+            /** Question */
+            question: string;
+            /** Answer */
+            answer: string;
+            /** Key Dates */
+            key_dates?: string[];
+            /** Key Identifiers */
+            key_identifiers?: string[];
+            /** Risk Signals */
+            risk_signals?: string[];
+            /** Retrieval Status */
+            retrieval_status: string;
+            /** Citations */
+            citations?: components["schemas"]["AskCitationItem"][];
         };
         /** AuditEventItem */
         AuditEventItem: {
@@ -2713,6 +2825,19 @@ export interface components {
              */
             project_role: "manager" | "auditor" | "reviewer" | "viewer";
         };
+        /** QuickSetupProjectRequest */
+        QuickSetupProjectRequest: {
+            /** Target Name */
+            target_name: string;
+            /** Project Title */
+            project_title: string;
+            /** Template Id */
+            template_id?: string | null;
+            /** Custom Items */
+            custom_items?: components["schemas"]["ChecklistTemplateItemInput-Input"][] | null;
+            /** Category */
+            category?: string | null;
+        };
         /** ReconcileUnknownRequest */
         ReconcileUnknownRequest: {
             /**
@@ -3870,6 +3995,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuditTemplateItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_bootstrap_presets_route_api_v1_templates_bootstrap_presets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditTemplateItem"][];
+                };
+            };
+        };
+    };
+    post_quick_setup_project_route_api_v1_projects_quick_setup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuickSetupProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditProjectDetail"];
                 };
             };
             /** @description Validation Error */
@@ -5052,6 +5230,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChunkDetailResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_project_ask_api_v1_projects__project_id__ask_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskEvidenceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskEvidenceResponse"];
                 };
             };
             /** @description Validation Error */

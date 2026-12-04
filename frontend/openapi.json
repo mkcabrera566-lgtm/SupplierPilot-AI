@@ -848,6 +848,72 @@
         }
       }
     },
+    "/api/v1/templates/bootstrap-presets": {
+      "post": {
+        "tags": [
+          "audits"
+        ],
+        "summary": "Post Bootstrap Presets Route",
+        "operationId": "post_bootstrap_presets_route_api_v1_templates_bootstrap_presets_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AuditTemplateItem"
+                  },
+                  "type": "array",
+                  "title": "Response Post Bootstrap Presets Route Api V1 Templates Bootstrap Presets Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/quick-setup": {
+      "post": {
+        "tags": [
+          "audits"
+        ],
+        "summary": "Post Quick Setup Project Route",
+        "operationId": "post_quick_setup_project_route_api_v1_projects_quick_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuickSetupProjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditProjectDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects": {
       "get": {
         "tags": [
@@ -2638,6 +2704,59 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/ask": {
+      "post": {
+        "tags": [
+          "rag"
+        ],
+        "summary": "Post Project Ask",
+        "operationId": "post_project_ask_api_v1_projects__project_id__ask_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskEvidenceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskEvidenceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/jobs/{job_id}": {
       "get": {
         "tags": [
@@ -3537,6 +3656,147 @@
           "created_at"
         ],
         "title": "ApprovalQueueItem"
+      },
+      "AskCitationItem": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "chunk_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Chunk Id"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "document_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Version Id"
+          },
+          "original_filename": {
+            "type": "string",
+            "title": "Original Filename"
+          },
+          "page_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page No"
+          },
+          "source_type": {
+            "type": "string",
+            "title": "Source Type"
+          },
+          "excerpt": {
+            "type": "string",
+            "title": "Excerpt"
+          },
+          "provenance": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Provenance"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "chunk_id",
+          "document_id",
+          "document_version_id",
+          "original_filename",
+          "source_type",
+          "excerpt",
+          "provenance",
+          "score"
+        ],
+        "title": "AskCitationItem"
+      },
+      "AskEvidenceRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 2,
+            "title": "Question"
+          },
+          "top_k": {
+            "type": "integer",
+            "maximum": 12.0,
+            "minimum": 1.0,
+            "title": "Top K",
+            "default": 6
+          }
+        },
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "AskEvidenceRequest"
+      },
+      "AskEvidenceResponse": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "answer": {
+            "type": "string",
+            "title": "Answer"
+          },
+          "key_dates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Key Dates"
+          },
+          "key_identifiers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Key Identifiers"
+          },
+          "risk_signals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Risk Signals"
+          },
+          "retrieval_status": {
+            "type": "string",
+            "title": "Retrieval Status"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/AskCitationItem"
+            },
+            "type": "array",
+            "title": "Citations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "answer",
+          "retrieval_status"
+        ],
+        "title": "AskEvidenceResponse"
       },
       "AuditEventItem": {
         "properties": {
@@ -7018,6 +7278,66 @@
           "project_role"
         ],
         "title": "ProjectMemberUpsertRequest"
+      },
+      "QuickSetupProjectRequest": {
+        "properties": {
+          "target_name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Name"
+          },
+          "project_title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Project Title"
+          },
+          "template_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Id"
+          },
+          "custom_items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChecklistTemplateItemInput-Input"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Items"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target_name",
+          "project_title"
+        ],
+        "title": "QuickSetupProjectRequest"
       },
       "ReconcileUnknownRequest": {
         "properties": {

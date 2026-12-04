@@ -8,6 +8,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.modules.iam.dependencies import CurrentPrincipal, get_current_principal
+from app.modules.rag.ask_service import (
+    AskEvidenceRequest,
+    AskEvidenceResponse,
+    ask_project_evidence,
+)
 from app.modules.rag.schemas import (
     ChunkDetailResponse,
     HybridSearchRequest,
@@ -62,4 +67,24 @@ async def get_project_chunk_detail(
         chunk_id=chunk_id,
         actor_user_id=principal.user_id,
         actor_role=principal.role,
+    )
+
+
+@router.post("/{project_id}/ask", response_model=AskEvidenceResponse)
+async def post_project_ask(
+    project_id: UUID,
+    payload: AskEvidenceRequest,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, Depends(get_current_principal)],
+):
+    factory, embedding_port, reranker_port = _deps(request)
+    return await ask_project_evidence(
+        factory,
+        tenant_id=principal.tenant_id,
+        project_id=project_id,
+        actor_user_id=principal.user_id,
+        actor_role=principal.role,
+        payload=payload,
+        embedding_port=embedding_port,
+        reranker_port=reranker_port,
     )

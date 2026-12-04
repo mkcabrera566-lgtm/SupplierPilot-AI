@@ -85,10 +85,10 @@ async function onSubmit() {
 
       <div class="relative z-10 max-w-lg space-y-6">
         <h2 class="text-[28px] font-bold leading-[1.3] tracking-tight text-white m-0">
-          可验证、可追溯的企业供应商审计智能平台
+          可验证、可追溯的企业多场景文档合规审查平台
         </h2>
         <p class="text-sm text-slate-300 leading-relaxed m-0">
-          告别不可核验的通用问答。每一条审计结论都锚定在原始证照的具体版本与页码坐标上，结合独立人工审批与全链路留痕，让企业合规审核更高效、更经得起复查。
+          覆盖供应商资质准入、采购合同法务风控、招投标防废标与 EHS 安全审查。每一条 AI 结论均锚定原始文件版本与页码坐标，结合独立复核与全链路留痕，让合规审核既快又经得起复查。
         </p>
 
         <div class="grid grid-cols-2 gap-3 pt-1">

@@ -6,6 +6,8 @@ import { useRoute } from 'vue-router'
 import {
   apiFetch,
   subscribeJobStream,
+  type AskCitationItem,
+  type AskEvidenceResponse,
   type AuditProjectDetail,
   type AuditProjectItem,
   type HybridSearchResponse,
@@ -27,10 +29,12 @@ const projects = ref<AuditProjectItem[]>([])
 const selectedProjectId = ref<string>('')
 const projectDetail = ref<AuditProjectDetail | null>(null)
 
-const activeTab = ref<'search' | 'structure'>('search')
+const activeTab = ref<'ask' | 'search' | 'structure'>('ask')
 const query = ref('')
 const searching = ref(false)
 const searchResult = ref<HybridSearchResponse | null>(null)
+const asking = ref(false)
+const askResult = ref<AskEvidenceResponse | null>(null)
 
 const activeDocId = ref<string | null>(null)
 const activeVersionId = ref<string | null>(null)
@@ -100,6 +104,48 @@ async function openDocument(docId: string, versionId: string, filename: string) 
     ElMessage.error(err instanceof Error ? err.message : '文档结构加载失败')
   } finally {
     loadingStructure.value = false
+  }
+}
+
+async function runAsk(preset?: string) {
+  if (preset) query.value = preset
+  if (!selectedProjectId.value || !query.value.trim()) return
+  asking.value = true
+  activeTab.value = 'ask'
+  try {
+    askResult.value = await apiFetch<AskEvidenceResponse>(
+      `/api/v1/projects/${selectedProjectId.value}/ask`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: query.value.trim(), top_k: 6 }),
+      },
+    )
+    if (askResult.value.citations && askResult.value.citations.length > 0) {
+      await locateAskCitation(askResult.value.citations[0])
+    }
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : 'AI 证据问答失败')
+  } finally {
+    asking.value = false
+  }
+}
+
+async function locateAskCitation(cit: AskCitationItem) {
+  selectedChunkId.value = cit.chunk_id
+  if (activeVersionId.value !== cit.document_version_id) {
+    await openDocument(cit.document_id, cit.document_version_id, cit.original_filename)
+  }
+  highlightProvenance.value = (cit.provenance as unknown as PdfOverlayProvenance) || null
+  highlightLabel.value = `[${cit.index}] ${cit.original_filename}${cit.page_no ? ` · 第 ${cit.page_no} 页` : ''}`
+  highlightKey.value += 1
+}
+
+function runPrimaryQuery(preset?: string) {
+  if (activeTab.value === 'ask') {
+    void runAsk(preset)
+  } else {
+    void runSearch(preset)
   }
 }
 
@@ -250,6 +296,7 @@ function onSplitDragEnd() {
 
 watch(selectedProjectId, () => {
   searchResult.value = null
+  askResult.value = null
   activeVersionId.value = null
   activeDocId.value = null
   highlightProvenance.value = null
@@ -360,32 +407,38 @@ onBeforeUnmount(() => {
     >
       <template #left>
         <div class="flex-1 min-h-0 flex flex-col sp-card overflow-hidden">
-          <!-- Search Bar -->
+          <!-- Unified AI Q&A + Hybrid Search Bar -->
           <div class="p-3.5 border-b border-[var(--sp-border)] bg-[var(--sp-surface-subtle)] shrink-0">
-            <form class="flex gap-2" @submit.prevent="runSearch()">
+            <form class="flex gap-2" @submit.prevent="runPrimaryQuery()">
               <el-input
                 v-model="query"
-                :placeholder="t('workbench.searchPlaceholder')"
+                :placeholder="
+                  activeTab === 'ask'
+                    ? '向当前项目文档提问，例如：证书有效期到哪天？是否存在日期冲突或违约风险？'
+                    : t('workbench.searchPlaceholder')
+                "
                 clearable
-                @keyup.enter="runSearch()"
+                @keyup.enter="runPrimaryQuery()"
               />
               <el-button
                 type="primary"
-                :loading="searching"
+                :loading="asking || searching"
                 :disabled="!selectedProjectId"
-                @click="runSearch()"
+                @click="runPrimaryQuery()"
               >
-                {{ t('workbench.searchBtn') }}
+                {{ activeTab === 'ask' ? 'AI 溯源问答' : t('workbench.searchBtn') }}
               </el-button>
             </form>
             <div class="flex items-center gap-1.5 mt-2.5 flex-wrap text-xs">
-              <span class="text-[var(--sp-ink-subtle)]">快捷检索：</span>
+              <span class="text-[var(--sp-ink-subtle)]">{{ activeTab === 'ask' ? '试试这样问：' : '快捷检索：' }}</span>
               <button
-                v-for="chip in ['ISO 9001:2015', 'CERT-2026-9901', '2027-12-31', 'ISO 14001']"
+                v-for="chip in activeTab === 'ask'
+                  ? ['ISO 9001 证书编号和有效期是什么？', '是否存在跨文档日期冲突或过期风险？', '环保或安全合规条款结论如何？']
+                  : ['ISO 9001:2015', 'CERT-2026-9901', '2027-12-31', 'ISO 14001']"
                 :key="chip"
                 type="button"
-                class="px-2 py-0.5 rounded-full bg-white hover:bg-[var(--sp-brand-soft)] text-[var(--sp-ink-muted)] hover:text-[var(--sp-brand)] border border-[var(--sp-border)] cursor-pointer text-[11px] transition-colors"
-                @click="runSearch(chip)"
+                class="px-2.5 py-0.5 rounded-full bg-white hover:bg-[var(--sp-brand-soft)] text-[var(--sp-ink-muted)] hover:text-[var(--sp-brand)] border border-[var(--sp-border)] cursor-pointer text-[11px] transition-colors"
+                @click="runPrimaryQuery(chip)"
               >
                 {{ chip }}
               </button>
@@ -394,6 +447,21 @@ onBeforeUnmount(() => {
 
           <!-- Tabs -->
           <div class="flex border-b border-[var(--sp-border)] px-4 bg-white text-[13px] shrink-0">
+            <button
+              type="button"
+              class="py-2.5 px-3 border-0 border-b-2 bg-transparent cursor-pointer font-medium transition-colors"
+              :class="
+                activeTab === 'ask'
+                  ? 'border-[var(--sp-brand)] text-[var(--sp-brand)]'
+                  : 'border-transparent text-[var(--sp-ink-muted)] hover:text-[var(--sp-ink)]'
+              "
+              @click="activeTab = 'ask'"
+            >
+              AI 证据快问
+              <span v-if="askResult" class="ml-1 text-xs tabular-nums text-[var(--sp-ink-subtle)]">
+                ({{ askResult.citations?.length || 0 }})
+              </span>
+            </button>
             <button
               type="button"
               class="py-2.5 px-3 border-0 border-b-2 bg-transparent cursor-pointer font-medium transition-colors"
@@ -424,6 +492,80 @@ onBeforeUnmount(() => {
                 ({{ parsedStructure.chunks?.length || 0 }})
               </span>
             </button>
+          </div>
+
+          <!-- AI Grounded Evidence Q&A Body -->
+          <div v-if="activeTab === 'ask'" class="flex-1 overflow-y-auto p-3.5 space-y-3" v-loading="asking">
+            <div
+              v-if="!askResult"
+              class="py-12 px-4 text-center space-y-2 text-xs text-[var(--sp-ink-muted)]"
+            >
+              <div class="text-sm font-semibold text-[var(--sp-ink)]">基于授权文档的原文溯源问答</div>
+              <div>直接输入合规问题，系统基于三路混合检索提取答案，点击任意编号引文即可在右侧 PDF 高亮对应段落。</div>
+            </div>
+
+            <template v-else>
+              <div class="p-4 rounded-xl bg-gradient-to-br from-[#F8FAFF] to-white border border-blue-200 space-y-2.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="sp-pill sp-pill-info">已锚定 {{ (askResult.citations || []).length }} 处原文</span>
+                  <span
+                    v-for="d in (askResult.key_dates || []).slice(0, 4)"
+                    :key="d"
+                    class="sp-pill sp-pill-neutral tabular-nums"
+                  >
+                    日期 {{ d }}
+                  </span>
+                  <span
+                    v-for="id in (askResult.key_identifiers || []).slice(0, 3)"
+                    :key="id"
+                    class="sp-pill sp-pill-success sp-mono"
+                  >
+                    {{ id }}
+                  </span>
+                  <span
+                    v-for="rk in (askResult.risk_signals || []).slice(0, 3)"
+                    :key="rk"
+                    class="sp-pill sp-pill-danger"
+                  >
+                    风险词: {{ rk }}
+                  </span>
+                </div>
+                <div class="text-[12.5px] text-[var(--sp-ink)] whitespace-pre-line leading-relaxed">
+                  {{ askResult.answer }}
+                </div>
+              </div>
+
+              <div v-if="(askResult.citations || []).length > 0" class="space-y-2">
+                <div class="text-[11.5px] font-semibold text-[var(--sp-ink-muted)] px-1">
+                  点击引文立即在右侧原件高亮定位
+                </div>
+                <button
+                  v-for="cit in askResult.citations || []"
+                  :key="cit.chunk_id"
+                  type="button"
+                  class="w-full text-left p-3 rounded-xl border transition-all cursor-pointer"
+                  :class="
+                    selectedChunkId === cit.chunk_id
+                      ? 'bg-[var(--sp-brand-soft)]/60 border-[var(--sp-brand)]'
+                      : 'bg-white border-[var(--sp-border)] hover:border-blue-300'
+                  "
+                  @click="locateAskCitation(cit)"
+                >
+                  <div class="flex items-center justify-between gap-2 text-xs mb-1">
+                    <span class="font-semibold text-[var(--sp-ink)] truncate">
+                      <span class="text-[var(--sp-brand)] mr-1">[{{ cit.index }}]</span>
+                      {{ cit.original_filename }}
+                    </span>
+                    <span class="text-[11px] text-[var(--sp-brand)] shrink-0 tabular-nums">
+                      {{ cit.page_no ? `第 ${cit.page_no} 页 →` : '定位 →' }}
+                    </span>
+                  </div>
+                  <div class="text-xs text-[var(--sp-ink-muted)] line-clamp-3 leading-relaxed">
+                    “{{ cit.excerpt }}”
+                  </div>
+                </button>
+              </div>
+            </template>
           </div>
 
           <!-- Tab Content -->
