@@ -1,20 +1,59 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
+  ApiError,
   apiFetch,
+  subscribeJobStream,
   type ApprovalQueueItem,
   type AuditProjectDetail,
   type AuditProjectItem,
   type AuditRunSummary,
   type AuditTemplateItem,
+  type DocumentDetailResponse,
   type DocumentItem,
   type UploadDocumentResponse,
 } from '../api/client'
 import { useAuthStore } from '../stores/auth'
 
+interface ReviewerCandidate {
+  user_id: string
+  display_name: string
+  role_label: string
+}
+
+interface OrchestrationFileSlot {
+  slotId: string
+  name: string
+  size: number
+  status: 'pending' | 'uploading' | 'parsing' | 'complete' | 'partial' | 'failed'
+  progressPct: number
+  stage: string
+  documentId?: string
+  versionId?: string
+  jobId?: string
+  linked?: boolean
+  errorDetail?: string | null
+}
+
+type ReadinessMode = 'strict' | 'allow_degraded'
+
+interface QuickAuditSession {
+  operationId: string
+  templateId: string
+  targetName: string
+  projectTitle: string
+  reviewerUserId: string
+  projectId?: string
+  supplierId?: string
+  launchIdempotencyKey: string
+  launchReadinessMode?: ReadinessMode
+  files: OrchestrationFileSlot[]
+}
+
 const auth = useAuthStore()
+const route = useRoute()
 const router = useRouter()
 
 const loading = ref(true)
@@ -23,9 +62,11 @@ const projects = ref<AuditProjectItem[]>([])
 const documents = ref<DocumentItem[]>([])
 const pendingApprovals = ref<ApprovalQueueItem[]>([])
 const recentRuns = ref<(AuditRunSummary & { project_title: string; supplier_name: string })[]>([])
+const reviewerCandidates = ref<ReviewerCandidate[]>([])
 
 // One-Click Smart Audit Studio state
 const selectedTemplateId = ref('')
+const selectedReviewerId = ref('')
 const targetName = ref('')
 const projectTitle = ref('')
 const droppedFiles = ref<File[]>([])
@@ -34,6 +75,72 @@ const showRulePreview = ref(false)
 const launching = ref(false)
 const launchStage = ref('')
 const launchProgress = ref(0)
+const activeSession = ref<QuickAuditSession | null>(null)
+const launchBlockedReason = ref('')
+const activeJobCtrls = new Map<string, AbortController>()
+
+const QUICK_BUDGET_USD = '25.000000'
+const QUICK_BUDGET_TOKENS = 500000
+
+const sessionStorageKey = computed(() =>
+  auth.principal ? `sp_quick_audit:${auth.principal.tenant_id}:${auth.principal.user_id}` : '',
+)
+
+function persistSession(s: QuickAuditSession | null) {
+  activeSession.value = s
+  const k = sessionStorageKey.value
+  if (!k) return
+  try {
+    if (s) {
+      sessionStorage.setItem(k, JSON.stringify(s))
+    } else {
+      sessionStorage.removeItem(k)
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function restoreSession() {
+  const k = sessionStorageKey.value
+  if (!k) return
+  try {
+    const raw = sessionStorage.getItem(k)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as QuickAuditSession & { runAttempt?: number }
+    if (parsed && parsed.operationId) {
+      const { runAttempt, ...saved } = parsed
+      // Preserve the last key sent by wizards saved before launch keys were stored explicitly.
+      saved.launchIdempotencyKey ||= `qa-${saved.operationId}-run-${runAttempt ?? 1}`
+      if (runAttempt && saved.projectId) {
+        saved.launchReadinessMode ??= runAttempt > 1 ? 'allow_degraded' : 'strict'
+      }
+      persistSession(saved)
+      if (parsed.templateId) selectedTemplateId.value = parsed.templateId
+      if (parsed.targetName) targetName.value = parsed.targetName
+      if (parsed.projectTitle) projectTitle.value = parsed.projectTitle
+      if (parsed.reviewerUserId) selectedReviewerId.value = parsed.reviewerUserId
+    }
+  } catch {
+    // Ignore malformed saved state
+  }
+}
+
+function clearJobStreams() {
+  for (const ctrl of activeJobCtrls.values()) {
+    ctrl.abort()
+  }
+  activeJobCtrls.clear()
+}
+
+function discardActiveSession() {
+  clearJobStreams()
+  launchBlockedReason.value = ''
+  persistSession(null)
+  ElMessage.info('已清理未完成的审查会话')
+}
+
+onBeforeUnmount(clearJobStreams)
 
 const canStartAudit = computed(() =>
   ['tenant_admin', 'audit_manager', 'auditor'].includes(auth.principal?.role || ''),
@@ -174,25 +281,157 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
-async function waitDocumentParsed(docId: string, timeoutMs = 45000): Promise<void> {
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
-    const docs = await apiFetch<DocumentItem[]>('/api/v1/documents')
-    const hit = docs.find((d) => d.id === docId)
-    const st = hit?.latest_version?.latest_parse_status || hit?.latest_version?.latest_job_status
-    if (st === 'complete' || st === 'partial' || st === 'failed') {
+function syncSlotFromDocDetail(slot: OrchestrationFileSlot, det: DocumentDetailResponse): boolean {
+  const ver = (det.versions || []).find((v) => v.id === slot.versionId) || det.versions?.[0]
+  const st = ver?.latest_parse_status || ver?.latest_job_status || ''
+  if (st === 'complete') {
+    slot.status = 'complete'
+    slot.progressPct = 100
+    slot.stage = '解析与索引完成'
+    slot.errorDetail = null
+    return true
+  }
+  if (st === 'partial') {
+    slot.status = 'partial'
+    slot.progressPct = 100
+    slot.stage = '部分解析完成（含告警）'
+    return true
+  }
+  if (st === 'failed' || st === 'cancelled') {
+    slot.status = 'failed'
+    slot.stage = '解析失败'
+    slot.errorDetail = slot.errorDetail || '文档解析未通过，请重试或检查源文件'
+    return true
+  }
+  return false
+}
+
+async function waitSlotParsed(slot: OrchestrationFileSlot, timeoutMs = 90000): Promise<void> {
+  if (slot.status === 'complete' || slot.status === 'partial' || slot.status === 'failed') {
+    return
+  }
+  if (!slot.documentId || !slot.versionId) return
+
+  // Check current persisted state first via targeted document detail (avoids /documents LIMIT 100)
+  try {
+    const det = await apiFetch<DocumentDetailResponse>(`/api/v1/documents/${slot.documentId}`)
+    if (syncSlotFromDocDetail(slot, det)) {
+      persistSession(activeSession.value)
       return
     }
-    await new Promise((r) => setTimeout(r, 1200))
+  } catch {
+    // Continue to SSE wait
+  }
+
+  await new Promise<void>((resolve) => {
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const c = activeJobCtrls.get(slot.slotId)
+      if (c) {
+        c.abort()
+        activeJobCtrls.delete(slot.slotId)
+      }
+      persistSession(activeSession.value)
+      resolve()
+    }
+
+    const timer = setTimeout(async () => {
+      try {
+        const det = await apiFetch<DocumentDetailResponse>(`/api/v1/documents/${slot.documentId}`)
+        if (!syncSlotFromDocDetail(slot, det)) {
+          slot.stage = '解析耗时较长，可稍后点击继续或重新检查'
+          slot.errorDetail = '等待超时（后台可能仍在执行 OCR）'
+        }
+      } catch {
+        slot.errorDetail = '等待超时'
+      }
+      done()
+    }, timeoutMs)
+
+    if (slot.jobId) {
+      const ctrl = subscribeJobStream(
+        slot.jobId,
+        async (ev) => {
+          slot.progressPct = Math.max(slot.progressPct, Number(ev.progress_pct || 0))
+          slot.stage = ev.stage || ev.status || '解析中'
+          if (ev.status === 'completed' || ev.status === 'failed' || ev.status === 'cancelled') {
+            if (ev.error_detail) slot.errorDetail = ev.error_detail
+            try {
+              const det = await apiFetch<DocumentDetailResponse>(`/api/v1/documents/${slot.documentId}`)
+              syncSlotFromDocDetail(slot, det)
+            } catch {
+              slot.status = ev.status === 'completed' ? 'complete' : 'failed'
+            }
+            done()
+          } else {
+            persistSession(activeSession.value)
+          }
+        },
+        async () => {
+          try {
+            const det = await apiFetch<DocumentDetailResponse>(`/api/v1/documents/${slot.documentId}`)
+            if (syncSlotFromDocDetail(slot, det)) {
+              done()
+            }
+          } catch {
+            // Keep waiting until timeout
+          }
+        },
+      )
+      activeJobCtrls.set(slot.slotId, ctrl)
+    } else {
+      // Fallback targeted poll when no jobId available
+      const poll = async () => {
+        while (!settled) {
+          await new Promise((r) => setTimeout(r, 1500))
+          if (settled) break
+          try {
+            const det = await apiFetch<DocumentDetailResponse>(`/api/v1/documents/${slot.documentId}`)
+            if (syncSlotFromDocDetail(slot, det)) {
+              done()
+              break
+            }
+          } catch {
+            // retry
+          }
+        }
+      }
+      void poll()
+    }
+  })
+}
+
+async function retrySlotReparse(slot: OrchestrationFileSlot) {
+  if (!slot.documentId || !slot.versionId) return
+  try {
+    const res = await apiFetch<{ job_id: string }>(
+      `/api/v1/documents/${slot.documentId}/versions/${slot.versionId}/reparse`,
+      { method: 'POST' },
+    )
+    slot.jobId = res.job_id
+    slot.status = 'parsing'
+    slot.progressPct = 10
+    slot.stage = '已重新排队解析…'
+    slot.errorDetail = null
+    launchBlockedReason.value = ''
+    persistSession(activeSession.value)
+    await waitSlotParsed(slot)
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '重新解析失败')
   }
 }
 
-async function launchOneClickAudit() {
+async function launchOneClickAudit(readinessMode: ReadinessMode = 'strict') {
+  if (launching.value) return
   if (!selectedTemplate.value) {
     ElMessage.warning('请先选择一个合规审查场景')
     return
   }
-  if (droppedFiles.value.length === 0) {
+  const resumingExisting = Boolean(activeSession.value?.projectId)
+  if (!resumingExisting && droppedFiles.value.length === 0) {
     ElMessage.warning('请先拖入或选择至少 1 份待审查的 PDF / Word / Excel 文件')
     return
   }
@@ -200,75 +439,160 @@ async function launchOneClickAudit() {
   const meta = metaFor(selectedTemplate.value)
   const finalTarget =
     targetName.value.trim() ||
-    droppedFiles.value[0].name.replace(/\.(pdf|docx|xlsx|xls)$/i, '').slice(0, 40) ||
+    activeSession.value?.targetName ||
+    droppedFiles.value[0]?.name.replace(/\.(pdf|docx|xlsx|xls)$/i, '').slice(0, 40) ||
     '未命名审查对象'
   const finalTitle =
     projectTitle.value.trim() ||
+    activeSession.value?.projectTitle ||
     `${finalTarget} · ${selectedTemplate.value.name}`
 
+  let sess: QuickAuditSession
+  if (activeSession.value) {
+    sess = activeSession.value
+  } else {
+    const opId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+    sess = {
+      operationId: opId,
+      templateId: selectedTemplate.value.id,
+      targetName: finalTarget,
+      projectTitle: finalTitle,
+      reviewerUserId: selectedReviewerId.value,
+      launchIdempotencyKey: `qa-${opId}-run-1`,
+      files: droppedFiles.value.map((f, idx) => ({
+        slotId: `f${idx}`,
+        name: f.name,
+        size: f.size,
+        status: 'pending',
+        progressPct: 0,
+        stage: '等待上传',
+      })),
+    }
+    persistSession(sess)
+  }
+
   launching.value = true
+  launchBlockedReason.value = ''
   launchProgress.value = 12
-  launchStage.value = '正在创建审查项目并绑定合规规则清单…'
+  launchStage.value = sess.projectId
+    ? '正在恢复审查会话并检查已上传文件状态…'
+    : '正在创建审查项目并绑定合规规则清单…'
 
   try {
-    // 1. One-step project + target + checklist + reviewer membership setup
-    const proj = await apiFetch<AuditProjectDetail>('/api/v1/projects/quick-setup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        target_name: finalTarget,
-        project_title: finalTitle,
-        template_id: selectedTemplate.value.id,
-        category: meta.tag,
-      }),
-    })
-
-    // 2. Upload all dropped files and attach to project automatically
-    const uploadedDocIds: string[] = []
-    const total = droppedFiles.value.length
-    for (let i = 0; i < total; i++) {
-      const f = droppedFiles.value[i]
-      launchStage.value = `正在上传并关联文件 (${i + 1}/${total})：${f.name}`
-      launchProgress.value = 20 + Math.round(((i + 0.5) / total) * 35)
-      const fd = new FormData()
-      fd.append('file', f)
-      fd.append('title', f.name)
-      fd.append('supplier_id', proj.supplier_id)
-      const up = await apiFetch<UploadDocumentResponse>('/api/v1/documents/upload', {
+    // 1. Create project once (reused on resume/retry)
+    if (!sess.projectId) {
+      const proj = await apiFetch<AuditProjectDetail>('/api/v1/projects/quick-setup', {
         method: 'POST',
-        headers: { 'Idempotency-Key': `quick-up-${Date.now()}-${i}-${f.name}` },
-        body: fd,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_name: sess.targetName,
+          project_title: sess.projectTitle,
+          template_id: sess.templateId,
+          reviewer_user_id: sess.reviewerUserId || null,
+          category: meta.tag,
+        }),
       })
-      uploadedDocIds.push(up.document_id)
-      await apiFetch(`/api/v1/projects/${proj.id}/documents/${up.version_id}`, {
-        method: 'POST',
-      })
+      sess.projectId = proj.id
+      sess.supplierId = proj.supplier_id
+      persistSession(sess)
     }
 
-    // 3. Wait briefly for background parser & OCR to index text + coordinates
-    launchStage.value = '正在执行文档解析、扫描件 OCR 与三路证据索引…'
-    launchProgress.value = 68
-    await Promise.all(uploadedDocIds.map((did) => waitDocumentParsed(did)))
+    // 2. Upload any pending files using stable deterministic Idempotency-Key
+    const total = Math.max(1, sess.files.length)
+    for (let i = 0; i < sess.files.length; i++) {
+      const slot = sess.files[i]
+      if (!slot.versionId) {
+        const localFile = droppedFiles.value.find((f) => f.name === slot.name && f.size === slot.size)
+        if (!localFile) {
+          slot.status = 'failed'
+          slot.errorDetail = '页面刷新后需重新选择未上传的本地文件'
+          persistSession(sess)
+          continue
+        }
+        slot.status = 'uploading'
+        slot.stage = '正在上传原件…'
+        launchStage.value = `正在上传并关联文件 (${i + 1}/${total})：${slot.name}`
+        launchProgress.value = 20 + Math.round(((i + 0.5) / total) * 30)
+        const fd = new FormData()
+        fd.append('file', localFile)
+        fd.append('title', localFile.name)
+        if (sess.supplierId) fd.append('supplier_id', sess.supplierId)
+        const up = await apiFetch<UploadDocumentResponse>('/api/v1/documents/upload', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': `qa-${sess.operationId}-up-${slot.slotId}` },
+          body: fd,
+        })
+        slot.documentId = up.document_id
+        slot.versionId = up.version_id
+        slot.jobId = up.job_id || undefined
+        slot.status = 'parsing'
+        slot.progressPct = 15
+        slot.stage = '已入队解析…'
+        persistSession(sess)
+      }
+      if (slot.versionId && !slot.linked) {
+        await apiFetch(`/api/v1/projects/${sess.projectId}/documents/${slot.versionId}`, {
+          method: 'POST',
+        })
+        slot.linked = true
+        persistSession(sess)
+      }
+    }
 
-    // 4. Kick off LangGraph Audit Run immediately!
+    // 3. Track per-file parse/OCR progress via Job SSE + targeted document detail
+    launchStage.value = '正在逐文件监听解析、扫描件 OCR 与三路索引进度…'
+    launchProgress.value = 62
+    if (!sess.launchReadinessMode) {
+      await Promise.all(sess.files.map((slot) => waitSlotParsed(slot)))
+    }
+
+    const notComplete = sess.files.filter((s) => s.status !== 'complete')
+    const usable = sess.files.filter((s) => s.status === 'complete' || s.status === 'partial')
+    if (!sess.launchReadinessMode && readinessMode === 'strict' && notComplete.length > 0) {
+      launchBlockedReason.value =
+        usable.length > 0
+          ? `${notComplete.length} 份文件未完全就绪（可重试单文件解析，或明确确认仅用已就绪部分降级启动）。`
+          : '所有文件解析均未就绪或已失败，请点击单文件「重新解析」后再启动审查。'
+      ElMessage.warning(launchBlockedReason.value)
+      return
+    }
+
+    // 4. Kick off LangGraph Audit Run with stable deterministic Idempotency-Key
     launchStage.value = '正在启动 AI 逐条合规审查与跨文档冲突检测…'
     launchProgress.value = 88
-    const run = await apiFetch<AuditRunSummary>(`/api/v1/projects/${proj.id}/runs`, {
+    sess.launchReadinessMode ??= readinessMode
+    persistSession(sess)
+    const run = await apiFetch<AuditRunSummary>(`/api/v1/projects/${sess.projectId}/runs`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Idempotency-Key': `quick-run-${Date.now()}-${proj.id}`,
+        'Idempotency-Key': sess.launchIdempotencyKey,
       },
-      body: JSON.stringify({ budget_cap_usd: '25.000000', budget_cap_tokens: 500000 }),
+      body: JSON.stringify({
+        budget_cap_usd: QUICK_BUDGET_USD,
+        budget_cap_tokens: QUICK_BUDGET_TOKENS,
+        readiness_mode: sess.launchReadinessMode,
+      }),
     })
 
+    const targetProjectId = sess.projectId
     launchProgress.value = 100
     droppedFiles.value = []
     targetName.value = ''
     projectTitle.value = ''
+    launchBlockedReason.value = ''
+    persistSession(null)
     ElMessage.success('智能合规审查已启动，正在实时生成体检结果！')
-    await router.push({ path: '/runs', query: { projectId: proj.id, runId: run.id } })
+    await router.push({ path: '/runs', query: { projectId: targetProjectId, runId: run.id } })
   } catch (err) {
+    if (err instanceof ApiError && err.code === 'EVIDENCE_NOT_READY') {
+      delete sess.launchReadinessMode
+      persistSession(sess)
+      launchBlockedReason.value = err.message
+    }
     ElMessage.error(err instanceof Error ? err.message : '一键启动审查失败')
   } finally {
     launching.value = false
@@ -304,12 +628,13 @@ function pillClass(st: string | null | undefined): string {
 async function loadAll() {
   loading.value = true
   try {
-    // Ensure the 4 rich Chinese enterprise playbooks exist for this tenant
+    restoreSession()
+    // Ensure all 4 built-in enterprise compliance playbooks exist for this tenant
     let tpls = await apiFetch<AuditTemplateItem[]>('/api/v1/templates')
-    const hasPresets = tpls.some((t) =>
-      ['ISO-9001-QMS', 'CONTRACT-RISK', 'TENDER-AUDIT', 'EHS-ESG'].includes(t.standard_code || ''),
-    )
-    if (!hasPresets && canStartAudit.value) {
+    const requiredCodes = ['ISO-9001-QMS', 'CONTRACT-RISK', 'TENDER-AUDIT', 'EHS-ESG']
+    const existingCodes = new Set(tpls.map((t) => t.standard_code || ''))
+    const missingAnyPreset = requiredCodes.some((c) => !existingCodes.has(c))
+    if (missingAnyPreset && canStartAudit.value) {
       try {
         tpls = await apiFetch<AuditTemplateItem[]>('/api/v1/templates/bootstrap-presets', {
           method: 'POST',
@@ -319,12 +644,27 @@ async function loadAll() {
       }
     }
     templates.value = tpls
-    if (!selectedTemplateId.value && tpls.length > 0) {
+
+    // Prioritize URL query.templateId (from TemplatesView) unless an active in-progress session owns it
+    const qTpl = typeof route.query.templateId === 'string' ? route.query.templateId : ''
+    if (qTpl && !activeSession.value?.projectId && tpls.some((t) => t.id === qTpl)) {
+      selectedTemplateId.value = qTpl
+    } else if ((!selectedTemplateId.value || !tpls.some((t) => t.id === selectedTemplateId.value)) && tpls.length > 0) {
       const preferred =
         tpls.find((t) => t.standard_code === 'ISO-9001-QMS') ||
         tpls.find((t) => t.standard_code === 'CONTRACT-RISK') ||
         tpls[0]
       selectedTemplateId.value = preferred.id
+    }
+
+    if (canStartAudit.value) {
+      try {
+        reviewerCandidates.value = await apiFetch<ReviewerCandidate[]>(
+          '/api/v1/projects/reviewer-candidates',
+        )
+      } catch {
+        reviewerCandidates.value = []
+      }
     }
 
     const [projs, docs] = await Promise.all([
@@ -370,118 +710,101 @@ onMounted(loadAll)
 
 <template>
   <div class="space-y-6" v-loading="loading">
-    <!-- HERO: One-Click Multi-Scenario Smart Compliance Audit Studio -->
-    <section
-      class="relative rounded-2xl border border-[#D8E2F4] bg-gradient-to-br from-[#FFFFFF] via-[#F7FAFF] to-[#EEF4FF] p-6 shadow-xs overflow-hidden"
-    >
-      <div
-        class="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-[radial-gradient(circle,rgba(36,84,214,0.12),transparent_70%)]"
-      ></div>
+    <section class="space-y-4">
+      <header class="sp-page-header">
+        <div>
+          <h1>智能合规审查台</h1>
+          <p>选择审查场景，上传合同、标书或证照，启动带原文引证的合规审查。</p>
+        </div>
+        <div class="sp-actions">
+          <el-button plain size="small" @click="router.push('/templates')">
+            管理审查规则库 ({{ templates.length }})
+          </el-button>
+          <el-button plain size="small" @click="router.push('/workbench')">
+            AI 证据快问
+          </el-button>
+        </div>
+      </header>
 
-      <div class="relative z-10 space-y-5">
-        <!-- Title + Quick Nav Pills -->
-        <div class="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--sp-brand-soft)] text-[var(--sp-brand)] text-[11px] font-semibold mb-2">
-              <span>多场景文档合规审查引擎</span>
-              <span>·</span>
-              <span>原文坐标溯源 &amp; 反幻觉校验</span>
+      <div v-if="canStartAudit" class="sp-card sp-launchpad">
+        <ol class="sp-launch-steps" aria-label="审查流程">
+          <li :aria-current="!launching && !activeSession?.projectId && !droppedFiles.length ? 'step' : undefined">
+            <span>1</span> 配置场景
+          </li>
+          <li :aria-current="(launching ? launchProgress < 88 : activeSession?.projectId || droppedFiles.length) ? 'step' : undefined">
+            <span>2</span> 上传与解析
+          </li>
+          <li :aria-current="launching && launchProgress >= 88 ? 'step' : undefined">
+            <span>3</span> 启动审查
+          </li>
+        </ol>
+
+        <div class="sp-scenario-grid">
+          <button
+            v-for="tpl in templates.slice(0, 4)"
+            :key="tpl.id"
+            type="button"
+            class="sp-card-interactive sp-scenario"
+            :aria-pressed="selectedTemplate?.id === tpl.id"
+            @click="selectedTemplateId = tpl.id"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span
+                class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border"
+                :class="[metaFor(tpl).bg, metaFor(tpl).accent]"
+              >
+                {{ metaFor(tpl).tag }}
+              </span>
+              <span class="text-[11px] text-[var(--sp-ink-subtle)] tabular-nums">
+                {{ tpl.items.length }} 项规则
+              </span>
             </div>
-            <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-[var(--sp-ink)] m-0">
-              拖入合同、标书或证照，30 秒启动智能合规体检
-            </h1>
-            <p class="text-[13px] text-[var(--sp-ink-muted)] mt-1 mb-0">
-              无需逐页建档与繁琐关联——选定行业审查规则，拖入多份 PDF / Word / Excel，自动完成解析、跨文档矛盾抓错与原文高亮。
+            <div class="text-[13.5px] font-semibold text-[var(--sp-ink)] leading-snug">
+              {{ tpl.name }}
+            </div>
+            <p class="text-xs text-[var(--sp-ink-muted)] mt-1.5 mb-0 leading-relaxed">
+              {{ metaFor(tpl).desc }}
             </p>
-          </div>
-          <div class="flex items-center gap-2">
-            <el-button plain size="small" @click="router.push('/templates')">
-              管理审查规则库 ({{ templates.length }})
-            </el-button>
-            <el-button plain size="small" @click="router.push('/workbench')">
-              AI 证据快问
-            </el-button>
+          </button>
+        </div>
+
+        <!-- Optional Inline Checklist Preview -->
+        <div v-if="selectedTemplate" class="flex items-center justify-between text-xs">
+          <button
+            type="button"
+            class="text-[var(--sp-brand)] hover:underline border-0 bg-transparent cursor-pointer p-0 font-medium"
+            @click="showRulePreview = !showRulePreview"
+          >
+            {{ showRulePreview ? '收起本次审查条款 ▴' : `查看「${selectedTemplate.name}」的 ${selectedTemplate.items.length} 条具体检查项 ▾` }}
+          </button>
+
+        </div>
+
+        <div
+          v-if="showRulePreview && selectedTemplate"
+          class="p-3.5 rounded-xl bg-white/90 border border-[var(--sp-border)] grid grid-cols-1 md:grid-cols-2 gap-2.5"
+        >
+          <div
+            v-for="item in selectedTemplate.items"
+            :key="item.item_code"
+            class="p-2.5 rounded-lg bg-[var(--sp-surface-subtle)] border border-slate-100 text-xs"
+          >
+            <div class="flex items-center gap-2 font-semibold text-[var(--sp-ink)]">
+              <span class="sp-mono text-[11px] text-[var(--sp-brand)]">{{ item.item_code }}</span>
+              <span class="truncate">{{ item.title }}</span>
+            </div>
+            <div class="text-[11px] text-[var(--sp-ink-muted)] mt-1 leading-relaxed">
+              {{ item.requirement_text }}
+            </div>
           </div>
         </div>
 
-        <!-- Step 1: 4 Scenario Playbook Cards -->
-        <div v-if="canStartAudit" class="space-y-4">
-          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-            <button
-              v-for="tpl in templates.slice(0, 4)"
-              :key="tpl.id"
-              type="button"
-              class="text-left p-4 rounded-xl border transition-all cursor-pointer bg-white"
-              :class="
-                selectedTemplate?.id === tpl.id
-                  ? 'border-[var(--sp-brand)] ring-2 ring-blue-100 shadow-sm'
-                  : 'border-[var(--sp-border)] hover:border-blue-300'
-              "
-              @click="selectedTemplateId = tpl.id"
-            >
-              <div class="flex items-center justify-between gap-2 mb-2">
-                <span
-                  class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border"
-                  :class="[metaFor(tpl).bg, metaFor(tpl).accent]"
-                >
-                  {{ metaFor(tpl).tag }}
-                </span>
-                <span class="text-[11px] text-[var(--sp-ink-subtle)] tabular-nums">
-                  {{ tpl.items.length }} 项规则
-                </span>
-              </div>
-              <div class="text-[13.5px] font-semibold text-[var(--sp-ink)] leading-snug">
-                {{ tpl.name }}
-              </div>
-              <p class="text-[11.5px] text-[var(--sp-ink-muted)] mt-1.5 mb-0 line-clamp-2 leading-relaxed">
-                {{ metaFor(tpl).desc }}
-              </p>
-            </button>
-          </div>
-
-          <!-- Optional Inline Checklist Preview -->
-          <div v-if="selectedTemplate" class="flex items-center justify-between text-xs">
-            <button
-              type="button"
-              class="text-[var(--sp-brand)] hover:underline border-0 bg-transparent cursor-pointer p-0 font-medium"
-              @click="showRulePreview = !showRulePreview"
-            >
-              {{ showRulePreview ? '收起本次审查条款 ▴' : `查看「${selectedTemplate.name}」的 ${selectedTemplate.items.length} 条具体检查项 ▾` }}
-            </button>
-            <span class="text-[11px] text-[var(--sp-ink-subtle)]">
-              支持自动跨文档日期冲突检测与扫描件 OCR 视觉复核
-            </span>
-          </div>
-
-          <div
-            v-if="showRulePreview && selectedTemplate"
-            class="p-3.5 rounded-xl bg-white/90 border border-[var(--sp-border)] grid grid-cols-1 md:grid-cols-2 gap-2.5"
-          >
+        <!-- Step 2: Drag & Drop Upload + Target Name + Launch CTA -->
+        <div class="sp-launch-grid">
+          <div class="sp-upload-column">
             <div
-              v-for="item in selectedTemplate.items"
-              :key="item.item_code"
-              class="p-2.5 rounded-lg bg-[var(--sp-surface-subtle)] border border-slate-100 text-xs"
-            >
-              <div class="flex items-center gap-2 font-semibold text-[var(--sp-ink)]">
-                <span class="sp-mono text-[11px] text-[var(--sp-brand)]">{{ item.item_code }}</span>
-                <span class="truncate">{{ item.title }}</span>
-              </div>
-              <div class="text-[11px] text-[var(--sp-ink-muted)] mt-1 leading-relaxed">
-                {{ item.requirement_text }}
-              </div>
-            </div>
-          </div>
-
-          <!-- Step 2: Drag & Drop Upload + Target Name + Launch CTA -->
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            <!-- Dropzone -->
-            <div
-              class="lg:col-span-7 rounded-xl border-2 border-dashed p-5 transition-colors flex flex-col justify-center bg-white/90"
-              :class="
-                isDragOver
-                  ? 'border-[var(--sp-brand)] bg-blue-50/50'
-                  : 'border-slate-300 hover:border-blue-400'
-              "
+              class="sp-dropzone"
+              :class="{ 'is-drag-over': isDragOver }"
               @dragover.prevent="isDragOver = true"
               @dragleave.prevent="isDragOver = false"
               @drop.prevent="onDropFiles"
@@ -504,12 +827,12 @@ onMounted(loadAll)
                     </div>
                   </div>
                 </div>
-                <label class="cursor-pointer">
+                <label class="sp-file-picker">
                   <input
                     type="file"
                     multiple
                     accept=".pdf,.docx,.xlsx,.xls"
-                    class="hidden"
+                    class="sr-only"
                     @change="onPickFiles"
                   />
                   <el-button size="small" plain tag="span">选择文件</el-button>
@@ -523,11 +846,12 @@ onMounted(loadAll)
                   :key="`${f.name}-${f.size}`"
                   class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--sp-surface-subtle)] border border-[var(--sp-border)] text-xs text-[var(--sp-ink)]"
                 >
-                  <span class="font-medium truncate max-w-[190px]">{{ f.name }}</span>
+                  <span class="font-medium truncate max-w-[min(190px,32vw)]">{{ f.name }}</span>
                   <span class="text-[11px] text-[var(--sp-ink-subtle)] tabular-nums">{{ formatBytes(f.size) }}</span>
                   <button
                     type="button"
-                    class="ml-0.5 text-slate-400 hover:text-red-600 border-0 bg-transparent cursor-pointer p-0"
+                    class="ml-0.5 text-slate-500 hover:text-red-600 border-0 bg-transparent cursor-pointer p-0"
+                    :aria-label="`移除 ${f.name}`"
                     @click="removeFile(idx)"
                   >
                     ×
@@ -536,47 +860,157 @@ onMounted(loadAll)
               </div>
             </div>
 
-            <!-- Target & Launch Card -->
-            <div class="lg:col-span-5 rounded-xl bg-white border border-[var(--sp-border)] p-4 flex flex-col justify-between gap-3">
-              <div class="space-y-2.5">
-                <div>
-                  <label class="block text-[11.5px] font-medium text-[var(--sp-ink-muted)] mb-1">
-                    审查对象 / 合作方（选填，默认取文件名）
-                  </label>
-                  <el-input
-                    v-model="targetName"
-                    size="default"
-                    :placeholder="selectedTemplate ? metaFor(selectedTemplate).placeholderTarget : '输入对象名称'"
-                  />
-                </div>
-                <div>
-                  <label class="block text-[11.5px] font-medium text-[var(--sp-ink-muted)] mb-1">
-                    本次审查标题（选填）
-                  </label>
-                  <el-input
-                    v-model="projectTitle"
-                    size="default"
-                    :placeholder="selectedTemplate ? metaFor(selectedTemplate).placeholderTitle : '输入本次审查标题'"
+            <!-- Active / Recoverable Session Per-File Status Panel -->
+            <div
+              v-if="activeSession && activeSession.files.length > 0"
+              class="p-3 rounded-lg bg-[var(--sp-surface-subtle)] border border-[var(--sp-border)] space-y-2"
+            >
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-semibold text-[var(--sp-ink)]">
+                  当前编排会话（{{ activeSession.projectId ? '可断点续跑' : '准备中' }}）
+                </span>
+                <button
+                  type="button"
+                  class="text-[11px] text-slate-500 hover:text-red-600 border-0 bg-transparent cursor-pointer p-0"
+                  :disabled="launching"
+                  @click="discardActiveSession"
+                >
+                  放弃并重建
+                </button>
+              </div>
+              <div class="space-y-1.5">
+                <div
+                  v-for="slot in activeSession.files"
+                  :key="slot.slotId"
+                  class="sp-file-status"
+                >
+                  <div class="min-w-0">
+                    <div class="font-semibold text-[var(--sp-ink)] truncate" :title="slot.name">{{ slot.name }}</div>
+                    <div class="text-[var(--sp-ink-muted)]">{{ slot.stage }}</div>
+                    <div v-if="slot.errorDetail" class="text-[var(--sp-danger)] break-words">{{ slot.errorDetail }}</div>
+                  </div>
+                  <div class="sp-actions justify-end">
+                    <span
+                      class="sp-pill text-[10px]"
+                      :class="
+                        slot.status === 'complete'
+                          ? 'sp-pill-success'
+                          : slot.status === 'failed'
+                            ? 'sp-pill-danger'
+                            : slot.status === 'partial'
+                              ? 'sp-pill-warning'
+                              : slot.status === 'pending'
+                                ? 'sp-pill-neutral'
+                                : 'sp-pill-info'
+                      "
+                    >
+                      {{ { pending: '等待上传', uploading: '上传中', parsing: '解析中', complete: '已完成', partial: '部分完成', failed: '失败' }[slot.status] }}
+                    </span>
+                    <el-button
+                      v-if="slot.status === 'failed' && slot.documentId && slot.versionId"
+                      size="small"
+                      text
+                      type="primary"
+                      :disabled="launching"
+                      @click="retrySlotReparse(slot)"
+                    >
+                      重新解析
+                    </el-button>
+                  </div>
+                  <el-progress
+                    v-if="slot.status !== 'pending' && slot.status !== 'failed'"
+                    class="col-span-full"
+                    :aria-label="`${slot.name} 解析进度`"
+                    :percentage="Math.min(100, Math.max(0, slot.progressPct || 0))"
+                    :status="slot.status === 'complete' ? 'success' : slot.status === 'partial' ? 'warning' : undefined"
+                    :stroke-width="4"
                   />
                 </div>
               </div>
-
-              <div v-if="launching" class="space-y-1.5 pt-1">
-                <div class="text-xs font-medium text-[var(--sp-brand)]">{{ launchStage }}</div>
-                <el-progress :percentage="launchProgress" :stroke-width="6" :show-text="false" />
-              </div>
-
-              <el-button
-                v-else
-                type="primary"
-                size="large"
-                class="w-full"
-                :disabled="droppedFiles.length === 0"
-                @click="launchOneClickAudit"
+              <div
+                v-if="launchBlockedReason"
+                class="sp-notice sp-notice-warning space-y-1.5"
               >
-                开始智能合规审查（{{ droppedFiles.length }} 份文件） →
-              </el-button>
+                <div>{{ launchBlockedReason }}</div>
+                <div class="flex flex-wrap gap-2">
+                  <el-button
+                    v-if="activeSession.files.some((s) => s.status === 'complete' || s.status === 'partial')"
+                    size="small"
+                    type="warning"
+                    plain
+                    :disabled="launching"
+                    @click="launchOneClickAudit('allow_degraded')"
+                  >
+                    确认忽略失败文件，降级启动审查
+                  </el-button>
+                </div>
+              </div>
             </div>
+          </div>
+
+          <!-- Target & Launch Card -->
+          <div class="sp-launch-controls">
+            <div class="space-y-2.5">
+              <div>
+                <label class="block text-[11.5px] font-medium text-[var(--sp-ink-muted)] mb-1">
+                  审查对象 / 合作方（选填，默认取文件名）
+                </label>
+                <el-input
+                  v-model="targetName"
+                  size="default"
+                  :placeholder="selectedTemplate ? metaFor(selectedTemplate).placeholderTarget : '输入对象名称'"
+                />
+              </div>
+              <div>
+                <label class="block text-[11.5px] font-medium text-[var(--sp-ink-muted)] mb-1">
+                  本次审查标题（选填）
+                </label>
+                <el-input
+                  v-model="projectTitle"
+                  size="default"
+                  :placeholder="selectedTemplate ? metaFor(selectedTemplate).placeholderTitle : '输入本次审查标题'"
+                />
+              </div>
+              <div>
+                <label class="block text-[11.5px] font-medium text-[var(--sp-ink-muted)] mb-1">
+                  指定独立复核人（选填，遵循最小权限原则）
+                </label>
+                <el-select
+                  v-model="selectedReviewerId"
+                  clearable
+                  filterable
+                  class="w-full"
+                  placeholder="默认仅自己可见；可显式指定 1 位复核员"
+                >
+                  <el-option
+                    v-for="cand in reviewerCandidates"
+                    :key="cand.user_id"
+                    :label="`${cand.display_name}（${cand.role_label}）`"
+                    :value="cand.user_id"
+                  />
+                </el-select>
+              </div>
+              <div class="sp-notice">
+                <div class="font-semibold">单次预算上限 · $25.00 / 500,000 tokens</div>
+                <div>{{ activeSession?.projectId ? '已保存当前会话，可继续审查。' : '文件解析完成后启动审查，费用计入租户月度预算。' }}</div>
+              </div>
+            </div>
+
+            <div v-if="launching" class="space-y-1.5 pt-1">
+              <div class="text-xs font-medium text-[var(--sp-brand)]">{{ launchStage }}</div>
+              <el-progress :percentage="launchProgress" :stroke-width="6" :show-text="false" />
+            </div>
+
+            <el-button
+              v-else
+              type="primary"
+              size="large"
+              class="w-full"
+              :disabled="droppedFiles.length === 0 && !activeSession?.projectId"
+              @click="launchOneClickAudit('strict')"
+            >
+              {{ activeSession?.projectId ? '继续当前智能合规审查 →' : `开始智能合规审查（${droppedFiles.length} 份文件） →` }}
+            </el-button>
           </div>
         </div>
       </div>
@@ -588,7 +1022,7 @@ onMounted(loadAll)
       <div class="lg:col-span-7 space-y-5">
         <!-- Pending Approvals Banner Card (only prominent when items exist or user is reviewer) -->
         <section v-if="canViewApprovals" class="sp-card overflow-hidden">
-          <div class="px-5 py-3.5 border-b border-[var(--sp-border)] flex items-center justify-between">
+          <div class="px-4 py-3.5 border-b border-[var(--sp-border)] flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <h2 class="text-sm font-semibold text-[var(--sp-ink)] m-0">待我双屏复核审批</h2>
               <span
@@ -647,7 +1081,7 @@ onMounted(loadAll)
 
         <!-- Recent Compliance Runs -->
         <section class="sp-card overflow-hidden">
-          <div class="px-5 py-3.5 border-b border-[var(--sp-border)] flex items-center justify-between">
+          <div class="px-4 py-3.5 border-b border-[var(--sp-border)] flex flex-wrap items-center justify-between gap-2">
             <h2 class="text-sm font-semibold text-[var(--sp-ink)] m-0">近期智能审查记录</h2>
             <el-button text size="small" @click="router.push('/runs')">查看全部任务 →</el-button>
           </div>
@@ -660,7 +1094,7 @@ onMounted(loadAll)
             <div
               v-for="run in recentRuns"
               :key="run.id"
-              class="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 cursor-pointer transition-colors"
+              class="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70 cursor-pointer transition-colors"
               @click="router.push({ path: '/runs', query: { projectId: run.project_id, runId: run.id } })"
             >
               <div class="min-w-0">
@@ -673,7 +1107,7 @@ onMounted(loadAll)
                   <span class="tabular-nums">综合评分 {{ run.overall_score ?? '计算中' }}</span>
                 </div>
               </div>
-              <div class="flex items-center gap-2 shrink-0">
+              <div class="flex flex-wrap items-center gap-2">
                 <span v-if="run.risk_tier" class="sp-pill" :class="pillClass(run.risk_tier)">
                   {{ statusLabel(run.risk_tier) }}
                 </span>
@@ -733,26 +1167,26 @@ onMounted(loadAll)
         <section class="sp-card p-5 space-y-4">
           <h2 class="text-sm font-semibold text-[var(--sp-ink)] m-0">知识与证据资产概览</h2>
 
-          <div class="grid grid-cols-3 gap-2.5">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             <div
-              class="p-3 rounded-xl bg-[var(--sp-surface-subtle)] border border-[var(--sp-border)] cursor-pointer hover:border-blue-300 transition-colors"
+              class="sp-kpi cursor-pointer hover:border-blue-300 transition-colors"
               @click="router.push('/assets')"
             >
-              <div class="text-lg font-bold text-[var(--sp-ink)] tabular-nums">{{ projects.length }}</div>
+              <div class="sp-kpi-value">{{ projects.length }}</div>
               <div class="text-[11px] text-[var(--sp-ink-muted)] mt-0.5">审查项目</div>
             </div>
             <div
-              class="p-3 rounded-xl bg-[var(--sp-surface-subtle)] border border-[var(--sp-border)] cursor-pointer hover:border-blue-300 transition-colors"
+              class="sp-kpi cursor-pointer hover:border-blue-300 transition-colors"
               @click="router.push('/assets?tab=documents')"
             >
-              <div class="text-lg font-bold text-[var(--sp-ink)] tabular-nums">{{ documents.length }}</div>
+              <div class="sp-kpi-value">{{ documents.length }}</div>
               <div class="text-[11px] text-[var(--sp-ink-muted)] mt-0.5">归档证据</div>
             </div>
             <div
-              class="p-3 rounded-xl bg-[var(--sp-surface-subtle)] border border-[var(--sp-border)] cursor-pointer hover:border-blue-300 transition-colors"
+              class="sp-kpi cursor-pointer hover:border-blue-300 transition-colors"
               @click="router.push('/templates')"
             >
-              <div class="text-lg font-bold text-[var(--sp-ink)] tabular-nums">{{ templates.length }}</div>
+              <div class="sp-kpi-value">{{ templates.length }}</div>
               <div class="text-[11px] text-[var(--sp-ink-muted)] mt-0.5">规则模板</div>
             </div>
           </div>
@@ -769,3 +1203,147 @@ onMounted(loadAll)
     </div>
   </div>
 </template>
+
+<style scoped>
+.sp-launchpad {
+  display: grid;
+  gap: 16px;
+  padding: clamp(13px, 2vw, 22px);
+  container-type: inline-size;
+}
+
+.sp-launch-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--sp-border);
+  border-radius: 10px;
+  background: var(--sp-surface-subtle);
+}
+
+.sp-launch-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--sp-ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.sp-launch-steps li > span {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border: 1px solid var(--sp-border);
+  border-radius: 50%;
+  color: var(--sp-ink-muted);
+  font-size: 11px;
+}
+
+.sp-launch-steps li[aria-current="step"] {
+  border-color: var(--sp-brand-border);
+  background: var(--sp-brand-soft);
+  color: var(--sp-brand-hover);
+}
+
+.sp-launch-steps li[aria-current="step"] > span {
+  border-color: var(--sp-brand);
+  background: var(--sp-brand);
+  color: white;
+}
+
+.sp-scenario-grid,
+.sp-launch-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.sp-launch-grid { align-items: start; }
+
+.sp-upload-column {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sp-scenario {
+  padding: 14px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.sp-scenario:hover {
+  transform: translateY(-2px);
+}
+
+.sp-dropzone {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: clamp(150px, 16vw, 200px);
+  padding: clamp(14px, 2.2vw, 24px);
+  border: 1px dashed #94a3b8;
+  border-radius: var(--sp-radius-card);
+  background: var(--sp-surface-subtle);
+  transition: background-color var(--sp-transition), border-color var(--sp-transition);
+}
+
+.sp-dropzone:hover,
+.sp-dropzone.is-drag-over {
+  border-color: var(--sp-brand);
+  background: var(--sp-brand-soft);
+}
+
+.sp-file-picker { cursor: pointer; }
+.sp-file-picker:focus-within {
+  outline: 2px solid var(--sp-brand);
+  outline-offset: 2px;
+  border-radius: var(--sp-radius-control);
+}
+
+.sp-launch-controls {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-card);
+  background: var(--sp-surface);
+}
+
+.sp-file-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 5px 8px;
+  padding: 8px;
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-control);
+  background: var(--sp-surface);
+  font-size: 12px;
+}
+
+@container (min-width: 470px) {
+  .sp-scenario-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container (min-width: 760px) {
+  .sp-scenario-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .sp-launch-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+}
+</style>

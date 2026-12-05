@@ -10,6 +10,11 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.core.db.authz_guard import assert_live_authz_in_tx
+from app.core.db.evidence_access import (
+    assert_project_evidence_versions_active,
+    assert_project_membership,
+    fetch_project_active_version_ids,
+)
 from app.core.db.tenant import auth_transaction, tenant_transaction
 from app.core.ids import new_uuid7
 from app.modules.capa.schemas import (
@@ -257,17 +262,30 @@ async def get_capa_detail(
             )
         ).mappings().all()
 
+        active_vids = await fetch_project_active_version_ids(
+            session,
+            tenant_id=tenant_id,
+            project_id=row["project_id"],
+            version_ids=[er["document_version_id"] for er in ev_rows],
+            lock=False,
+        )
+
         ev_by_sub: dict[UUID, list[CapaEvidenceItem]] = {}
+        latest_sub_has_revoked = False
         for er in ev_rows:
+            is_auth = er["document_version_id"] in active_vids
+            if not is_auth and er["submission_id"] == row.get("latest_submission_id"):
+                latest_sub_has_revoked = True
             ev_by_sub.setdefault(er["submission_id"], []).append(
                 CapaEvidenceItem(
-                    document_version_id=er["document_version_id"],
-                    document_id=er["document_id"],
-                    document_title=str(er["document_title"]),
-                    original_filename=str(er["original_filename"]),
+                    document_version_id=er["document_version_id"] if is_auth else None,
+                    document_id=er["document_id"] if is_auth else None,
+                    document_title=str(er["document_title"]) if is_auth else "[已撤权或不可用证据]",
+                    original_filename=str(er["original_filename"]) if is_auth else "[REDACTED]",
                     version_number=int(er["version_number"]),
-                    note=str(er["note"] or ""),
+                    note=str(er["note"] or "") if is_auth else "",
                     attached_at=er["attached_at"],
+                    redacted=not is_auth,
                 )
             )
 
@@ -277,6 +295,13 @@ async def get_capa_detail(
             actor_role=actor_role,
             latest_submitter_id=row.get("latest_submitter_id"),
         )
+        if base_item.can_current_user_close and latest_sub_has_revoked:
+            base_item = base_item.model_copy(
+                update={
+                    "can_current_user_close": False,
+                    "sod_block_reason": "部分或全部整改佐证已从项目撤权，无法关闭，请退回重改",
+                }
+            )
         submissions = [
             CapaSubmissionItem(
                 id=sr["id"],
@@ -314,31 +339,52 @@ async def create_capa_action(
 
     # Verify assignee is an active member of the same tenant via sp_auth
     async with auth_transaction(auth_session_factory) as auth_sess:
-        assignee_ok = await auth_sess.scalar(
-            text(
-                """
-                SELECT 1
-                FROM auth_memberships m
-                JOIN auth_users u ON u.id = m.user_id
-                WHERE m.tenant_id = :tid
-                  AND m.user_id = :uid
-                  AND m.status = 'active'
-                  AND u.status = 'active'
-                """
-            ),
-            {"tid": tenant_id, "uid": payload.assignee_user_id},
-        )
-        if not assignee_ok:
+        assignee_row = (
+            await auth_sess.execute(
+                text(
+                    """
+                    SELECT m.role
+                    FROM auth_memberships m
+                    JOIN auth_users u ON u.id = m.user_id
+                    WHERE m.tenant_id = :tid
+                      AND m.user_id = :uid
+                      AND m.status = 'active'
+                      AND u.status = 'active'
+                    """
+                ),
+                {"tid": tenant_id, "uid": payload.assignee_user_id},
+            )
+        ).mappings().one_or_none()
+        if assignee_row is None:
             raise HTTPException(status_code=400, detail="Assignee is not an active member of this tenant")
+        assignee_role = str(assignee_row["role"])
 
     async with tenant_transaction(app_session_factory, tenant_id) as session:
-        await _assert_project_access(
+        await assert_project_membership(
             session,
             tenant_id=tenant_id,
             project_id=project_id,
             actor_user_id=actor_user_id,
             actor_role=actor_role,
+            lock=True,
+            forbidden_detail="Project membership required for CAPA access",
         )
+        if assignee_role not in _TENANT_WIDE_ROLES:
+            assignee_member = await session.scalar(
+                text(
+                    """
+                    SELECT 1 FROM project_memberships
+                    WHERE tenant_id = :tid AND project_id = :pid AND user_id = :uid
+                    FOR SHARE
+                    """
+                ),
+                {"tid": tenant_id, "pid": project_id, "uid": payload.assignee_user_id},
+            )
+            if not assignee_member:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Assignee must be a member of this project (CAPA_ASSIGNEE_NOT_PROJECT_MEMBER)",
+                )
 
         # Verify report, run, finding, and project all belong together within the same tenant
         check_row = (
@@ -504,33 +550,18 @@ async def submit_capa_evidence(
                 detail=f"CAPA action in status '{capa['status']}' cannot accept a new submission",
             )
 
-        # Deduplicate & verify every attached evidence document_version belongs to tenant & project
+        # Deduplicate & verify every attached evidence document_version is active, ready, and linked to project
         unique_vids = list(dict.fromkeys(payload.evidence_version_ids))
         if unique_vids:
-            attached = set(
-                (
-                    await session.execute(
-                        text(
-                            """
-                            SELECT pdv.document_version_id
-                            FROM project_document_versions pdv
-                            JOIN document_versions dv
-                              ON dv.tenant_id = pdv.tenant_id
-                             AND dv.id = pdv.document_version_id
-                            WHERE pdv.tenant_id = :tid
-                              AND pdv.project_id = :pid
-                              AND pdv.document_version_id = ANY(CAST(:vids AS uuid[]))
-                            """
-                        ),
-                        {"tid": tenant_id, "pid": capa["project_id"], "vids": unique_vids},
-                    )
-                ).scalars().all()
+            await assert_project_evidence_versions_active(
+                session,
+                tenant_id=tenant_id,
+                project_id=capa["project_id"],
+                version_ids=unique_vids,
+                lock=True,
+                status_code=400,
+                detail="All CAPA evidence document versions must be active, ready, and linked to this project",
             )
-            if len(attached) != len(unique_vids):
-                raise HTTPException(
-                    status_code=400,
-                    detail="All CAPA evidence document versions must belong to this tenant and project",
-                )
 
         max_num = await session.scalar(
             text(
@@ -653,6 +684,16 @@ async def review_capa_submission(
         )
 
     async with tenant_transaction(app_session_factory, tenant_id) as session:
+        # Serialize against concurrent IAM revocation FIRST (fixed lock order!)
+        live_role, _ = await assert_live_authz_in_tx(
+            session,
+            tenant_id=tenant_id,
+            user_id=actor_user_id,
+            expected_authz_version=expected_authz_version,
+            session_family_id=session_family_id,
+            allowed_roles=_REVIEWER_ROLES,
+        )
+
         capa = (
             await session.execute(
                 text(
@@ -668,22 +709,14 @@ async def review_capa_submission(
         if capa is None:
             raise HTTPException(status_code=404, detail="CAPA action not found")
 
-        await _assert_project_access(
+        await assert_project_membership(
             session,
             tenant_id=tenant_id,
             project_id=capa["project_id"],
             actor_user_id=actor_user_id,
-            actor_role=actor_role,
-        )
-
-        # Serialize against concurrent IAM revocation inside this exact transaction!
-        await assert_live_authz_in_tx(
-            session,
-            tenant_id=tenant_id,
-            user_id=actor_user_id,
-            expected_authz_version=expected_authz_version,
-            session_family_id=session_family_id,
-            allowed_roles=_REVIEWER_ROLES,
+            actor_role=live_role,
+            lock=True,
+            forbidden_detail="Project membership required for CAPA access",
         )
 
         if capa["status"] != "submitted" or capa["latest_submission_id"] is None:
@@ -691,17 +724,25 @@ async def review_capa_submission(
                 status_code=409,
                 detail=f"CAPA action in status '{capa['status']}' is not awaiting review",
             )
+        if (
+            payload.expected_submission_id is not None
+            and payload.expected_submission_id != capa["latest_submission_id"]
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="CAPA has a newer submission than expected; please refresh before reviewing",
+            )
 
         sub = (
             await session.execute(
                 text(
                     """
                     SELECT * FROM capa_submissions
-                    WHERE tenant_id = :tid AND id = :sid
+                    WHERE tenant_id = :tid AND id = :sid AND capa_action_id = :cid
                     FOR UPDATE
                     """
                 ),
-                {"tid": tenant_id, "sid": capa["latest_submission_id"]},
+                {"tid": tenant_id, "sid": capa["latest_submission_id"], "cid": capa_id},
             )
         ).mappings().one_or_none()
         if sub is None or sub["review_status"] != "pending":
@@ -715,24 +756,34 @@ async def review_capa_submission(
             )
 
         if payload.decision == "approve":
-            ev_count = int(
-                await session.scalar(
-                    text(
-                        """
-                        SELECT COUNT(*)
-                        FROM capa_submission_evidence
-                        WHERE tenant_id = :tid AND submission_id = :sid
-                        """
-                    ),
-                    {"tid": tenant_id, "sid": sub["id"]},
-                )
-                or 0
+            ev_vids = list(
+                (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT document_version_id
+                            FROM capa_submission_evidence
+                            WHERE tenant_id = :tid AND submission_id = :sid
+                            """
+                        ),
+                        {"tid": tenant_id, "sid": sub["id"]},
+                    )
+                ).scalars().all()
             )
-            if ev_count < 1:
+            if len(ev_vids) < 1:
                 raise HTTPException(
                     status_code=400,
                     detail="At least one frozen remediation evidence document version is required to close a CAPA",
                 )
+            await assert_project_evidence_versions_active(
+                session,
+                tenant_id=tenant_id,
+                project_id=capa["project_id"],
+                version_ids=ev_vids,
+                lock=True,
+                status_code=409,
+                detail="One or more CAPA remediation evidence versions have been revoked or deleted (EVIDENCE_ACCESS_REVOKED)",
+            )
 
         new_sub_status = "approved" if payload.decision == "approve" else "rejected"
         new_capa_status = "closed" if payload.decision == "approve" else "rejected"

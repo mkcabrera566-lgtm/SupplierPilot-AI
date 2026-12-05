@@ -13,6 +13,7 @@ from app.modules.audits.schemas import (
     AuditProjectItem,
     AuditTemplateCreateRequest,
     AuditTemplateItem,
+    MemberCandidateItem,
     ProjectMemberResponse,
     ProjectMemberUpsertRequest,
     QuickSetupProjectRequest,
@@ -23,7 +24,9 @@ from app.modules.audits.service import (
     create_project,
     create_template,
     get_project_detail,
+    list_project_member_candidates,
     list_projects,
+    list_reviewer_candidates,
     list_templates,
     quick_setup_project,
     revoke_document_version,
@@ -125,6 +128,22 @@ async def create_project_route(
     )
 
 
+@router.get("/api/v1/projects/reviewer-candidates", response_model=list[MemberCandidateItem])
+async def get_reviewer_candidates_route(
+    request: Request,
+    principal: Annotated[CurrentPrincipal, _REQUIRE_AUDITOR],
+    q: str = "",
+    limit: int = 20,
+):
+    return await list_reviewer_candidates(
+        getattr(request.app.state, "auth_session_factory", None),
+        tenant_id=principal.tenant_id,
+        actor_user_id=principal.user_id,
+        q=q,
+        limit=limit,
+    )
+
+
 @router.get("/api/v1/projects/{project_id}", response_model=AuditProjectDetail)
 async def get_project_route(
     project_id: UUID,
@@ -133,6 +152,22 @@ async def get_project_route(
 ):
     return await get_project_detail(
         _factory(request),
+        tenant_id=principal.tenant_id,
+        project_id=project_id,
+        actor_user_id=principal.user_id,
+        actor_role=principal.role,
+    )
+
+
+@router.get("/api/v1/projects/{project_id}/member-candidates", response_model=list[MemberCandidateItem])
+async def get_project_member_candidates_route(
+    project_id: UUID,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, Depends(get_current_principal)],
+):
+    return await list_project_member_candidates(
+        _factory(request),
+        getattr(request.app.state, "auth_session_factory", None),
         tenant_id=principal.tenant_id,
         project_id=project_id,
         actor_user_id=principal.user_id,
@@ -155,6 +190,8 @@ async def attach_doc_route(
         actor_user_id=principal.user_id,
         actor_role=principal.role,
         request_id=getattr(request.state, "request_id", None),
+        expected_authz_version=principal.authz_version,
+        session_family_id=principal.session_family_id,
     )
     return Response(status_code=204)
 
@@ -174,6 +211,8 @@ async def revoke_doc_route(
         actor_user_id=principal.user_id,
         actor_role=principal.role,
         request_id=getattr(request.state, "request_id", None),
+        expected_authz_version=principal.authz_version,
+        session_family_id=principal.session_family_id,
     )
     return Response(status_code=204)
 

@@ -13,7 +13,13 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.core.db.authz_guard import assert_live_authz_in_tx
+from app.core.db.evidence_access import (
+    assert_project_membership,
+    fetch_project_active_version_ids,
+    frozen_manifest_document_version_ids,
+)
 from app.core.db.tenant import tenant_transaction
+from app.core.errors import ProblemHTTPException
 from app.core.ids import new_uuid7
 from app.modules.reports.renderers import render_audit_report_pdf, render_audit_report_xlsx
 from app.modules.reports.schemas import ReportItemResponse
@@ -78,11 +84,14 @@ def _extract_cited_document_version_ids(report_doc: dict[str, Any]) -> set[UUID]
     for finding in report_doc.get("findings") or []:
         for cit in finding.get("citations") or []:
             raw = cit.get("document_version_id")
-            if raw:
+            if raw is not None and str(raw).strip() != "":
                 try:
                     version_ids.add(UUID(str(raw)))
-                except ValueError:
-                    continue
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Malformed evidence citation reference in signed report",
+                    ) from exc
     return version_ids
 
 
@@ -91,31 +100,33 @@ async def _assert_evidence_still_authorized(
     *,
     tenant_id: UUID,
     project_id: UUID,
+    run_id: UUID,
     report_doc: dict[str, Any],
 ) -> None:
-    cited_vids = _extract_cited_document_version_ids(report_doc)
-    if not cited_vids:
-        return
-    attached = set(
-        (
-            await session.execute(
-                text(
-                    """
-                    SELECT document_version_id
-                    FROM project_document_versions
-                    WHERE tenant_id = :tid
-                      AND project_id = :pid
-                      AND document_version_id = ANY(CAST(:vids AS uuid[]))
-                    """
-                ),
-                {"tid": tenant_id, "pid": project_id, "vids": list(cited_vids)},
-            )
-        ).scalars().all()
+    manifest = await session.scalar(
+        text(
+            """
+            SELECT frozen_manifest_json FROM audit_runs
+            WHERE tenant_id = :tid AND project_id = :pid AND id = :rid
+            """
+        ),
+        {"tid": tenant_id, "pid": project_id, "rid": run_id},
     )
-    if len(attached) != len(cited_vids):
-        raise HTTPException(
-            status_code=403,
-            detail="One or more evidence versions cited by this signed report have been revoked from the project (EVIDENCE_ACCESS_REVOKED)",
+    required_ids = _extract_cited_document_version_ids(report_doc)
+    for document in (manifest or {}).get("documents") or []:
+        required_ids.update(frozen_manifest_document_version_ids(document))
+    active_ids = await fetch_project_active_version_ids(
+        session,
+        tenant_id=tenant_id,
+        project_id=project_id,
+        version_ids=required_ids,
+        lock=True,
+    )
+    if active_ids != required_ids:
+        raise ProblemHTTPException(
+            status_code=409,
+            detail="One or more evidence versions used by this signed report are no longer available to the project",
+            code="EVIDENCE_ACCESS_REVOKED",
         )
 
 
@@ -214,7 +225,7 @@ async def export_run_report(
 
     # Phase 1: Validate authz, project membership, evidence access, and locate/load source JSON
     async with tenant_transaction(app_session_factory, tenant_id) as session:
-        await assert_live_authz_in_tx(
+        live_role, _ = await assert_live_authz_in_tx(
             session,
             tenant_id=tenant_id,
             user_id=actor_user_id,
@@ -238,12 +249,15 @@ async def export_run_report(
         ).mappings().one_or_none()
         if run_meta is None:
             raise HTTPException(status_code=404, detail="Audit run not found")
-        await _assert_project_access(
+        project_id = run_meta["project_id"]
+        await assert_project_membership(
             session,
             tenant_id=tenant_id,
-            project_id=run_meta["project_id"],
+            project_id=project_id,
             actor_user_id=actor_user_id,
-            actor_role=actor_role,
+            actor_role=live_role,
+            lock=True,
+            forbidden_detail="Project membership required for report access",
         )
 
         src_row = (
@@ -281,6 +295,7 @@ async def export_run_report(
             session,
             tenant_id=tenant_id,
             project_id=run_meta["project_id"],
+            run_id=run_id,
             report_doc=report_doc,
         )
 
@@ -344,15 +359,31 @@ async def export_run_report(
         max_bytes=50 * 1024 * 1024,
     )
 
-    # Phase 3: Atomic idempotent publish under transactional live authz guard
+    # Phase 3: Atomic idempotent publish under transactional live authz + active evidence guard
     async with tenant_transaction(app_session_factory, tenant_id) as session:
-        await assert_live_authz_in_tx(
+        live_role_p3, _ = await assert_live_authz_in_tx(
             session,
             tenant_id=tenant_id,
             user_id=actor_user_id,
             expected_authz_version=expected_authz_version,
             session_family_id=session_family_id,
             allowed_roles=_EXPORT_ROLES,
+        )
+        await assert_project_membership(
+            session,
+            tenant_id=tenant_id,
+            project_id=project_id,
+            actor_user_id=actor_user_id,
+            actor_role=live_role_p3,
+            lock=True,
+            forbidden_detail="Project membership required for report access",
+        )
+        await _assert_evidence_still_authorized(
+            session,
+            tenant_id=tenant_id,
+            project_id=project_id,
+            run_id=run_id,
+            report_doc=report_doc,
         )
         new_id = new_uuid7()
         inserted = (
@@ -469,7 +500,7 @@ async def download_report(
         )
 
     async with tenant_transaction(app_session_factory, tenant_id) as session:
-        await assert_live_authz_in_tx(
+        live_role, _ = await assert_live_authz_in_tx(
             session,
             tenant_id=tenant_id,
             user_id=actor_user_id,
@@ -495,15 +526,17 @@ async def download_report(
         if rep is None:
             raise HTTPException(status_code=404, detail="Published report not found")
 
-        await _assert_project_access(
+        await assert_project_membership(
             session,
             tenant_id=tenant_id,
             project_id=rep["project_id"],
             actor_user_id=actor_user_id,
-            actor_role=actor_role,
+            actor_role=live_role,
+            lock=True,
+            forbidden_detail="Project membership required for report access",
         )
 
-        # Load the signed source JSON to verify all cited evidence versions remain authorized
+        # Load the signed source JSON to check its citations alongside the frozen manifest.
         if rep["format"] == "json":
             src_storage_key = str(rep["storage_key"])
             src_expected_sha = bytes(rep["content_sha256"])
@@ -542,6 +575,7 @@ async def download_report(
             session,
             tenant_id=tenant_id,
             project_id=rep["project_id"],
+            run_id=rep["run_id"],
             report_doc=report_doc,
         )
 

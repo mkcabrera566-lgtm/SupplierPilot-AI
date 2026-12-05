@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 SeverityLevel = Literal["critical", "major", "minor", "observation"]
 ProjectStatus = Literal["draft", "active", "in_review", "completed", "archived"]
@@ -102,9 +102,27 @@ class ProjectMemberResponse(BaseModel):
     granted_at: datetime
 
 
+class MemberCandidateItem(BaseModel):
+    user_id: UUID
+    display_name: str
+    role_label: str
+    project_role: str | None = None
+
+
 class QuickSetupProjectRequest(BaseModel):
     target_name: str = Field(..., min_length=1, max_length=200)
     project_title: str = Field(..., min_length=1, max_length=200)
+    supplier_id: UUID | None = None
     template_id: UUID | None = None
     custom_items: list[ChecklistTemplateItemInput] | None = None
+    reviewer_user_id: UUID | None = None
     category: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def _validate_checklist_source(self) -> QuickSetupProjectRequest:
+        if self.custom_items is not None:
+            if len(self.custom_items) == 0:
+                raise ValueError("custom_items must contain at least one checklist item when provided")
+            if self.template_id is not None:
+                raise ValueError("Cannot specify both template_id and custom_items simultaneously")
+        return self

@@ -17,7 +17,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.approval_package import build_canonical_approval_package
+from app.core.db.evidence_access import (
+    fetch_project_active_version_ids,
+    frozen_manifest_document_version_ids,
+)
 from app.core.db.tenant import tenant_transaction
+from app.core.errors import ProblemHTTPException
 from app.core.ids import new_uuid7
 from app.modules.audits.run_schemas import (
     AuditRunDetailResponse,
@@ -308,6 +313,36 @@ async def start_audit_run(
                     {"tid": tenant_id, "pid": project_id},
                 )
             ).mappings().all()
+
+            # Server-side parse readiness gate before freezing the run manifest!
+            if doc_rows:
+                not_complete = [
+                    f"{d['original_filename']} ({d['parse_status'] or 'pending'})"
+                    for d in doc_rows
+                    if (d["parse_status"] or "pending") != "complete"
+                ]
+                usable = [
+                    d for d in doc_rows if (d["parse_status"] or "pending") in ("complete", "partial")
+                ]
+                if payload.readiness_mode == "strict" and not_complete:
+                    raise ProblemHTTPException(
+                        status_code=409,
+                        detail=(
+                            "One or more linked documents have not completed parsing: "
+                            f"{', '.join(not_complete[:5])}. Wait for parsing or explicitly confirm "
+                            "degraded launch."
+                        ),
+                        code="EVIDENCE_NOT_READY",
+                    )
+                if payload.readiness_mode == "allow_degraded" and not usable:
+                    raise ProblemHTTPException(
+                        status_code=409,
+                        detail=(
+                            "No linked document has a usable parse (complete/partial); "
+                            "cannot start degraded audit run."
+                        ),
+                        code="EVIDENCE_NOT_READY",
+                    )
 
             frozen_manifest = {
                 "manifest_version": "1.1",
@@ -601,6 +636,21 @@ async def get_run_detail(
         manifest = dict(run.pop("frozen_manifest_json") or {})
         snapshot_seq = int(run.pop("last_event_seq", 0) or 0)
         consistency_warnings = list(run.pop("consistency_warnings_json", None) or [])
+        documents = manifest.get("documents") or []
+        if documents:
+            version_ids_by_document = [frozen_manifest_document_version_ids(doc) for doc in documents]
+            active_ids = await fetch_project_active_version_ids(
+                session,
+                tenant_id=tenant_id,
+                project_id=run["project_id"],
+                version_ids=set().union(*version_ids_by_document),
+            )
+            if any(not version_ids <= active_ids for version_ids in version_ids_by_document):
+                manifest["documents"] = [
+                    doc if version_ids <= active_ids else {"redacted": True}
+                    for doc, version_ids in zip(documents, version_ids_by_document, strict=True)
+                ]
+                consistency_warnings = []
         run.pop("substantive_editors_json", None)
         run.pop("cancel_requested", None)
         run.pop("current_approval_request_id", None)
@@ -667,12 +717,14 @@ async def list_run_findings(
                            ec.parse_id, ec.chunk_id, ec.citation_kind,
                            ec.server_excerpt, ec.verification_status,
                            ec.anchor_json, ec.verification_detail_json,
-                           CASE WHEN pdv.status = 'active' AND d.deleted_at IS NULL THEN true ELSE false END AS is_authorized
+                           pdv.status = 'active' AND dv.upload_status = 'ready'
+                               AND d.deleted_at IS NULL AND ap.deleted_at IS NULL AS is_authorized
                     FROM evidence_citations ec
                     JOIN audit_findings af ON af.tenant_id = ec.tenant_id AND af.id = ec.finding_id
                     JOIN checklist_evaluations ce ON ce.tenant_id = af.tenant_id AND ce.id = af.evaluation_id
                     JOIN document_versions dv ON dv.tenant_id = ec.tenant_id AND dv.id = ec.document_version_id
                     JOIN documents d ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
+                    JOIN audit_projects ap ON ap.tenant_id = ec.tenant_id AND ap.id = :pid
                     LEFT JOIN project_document_versions pdv
                       ON pdv.tenant_id = ec.tenant_id
                      AND pdv.project_id = :pid
@@ -702,7 +754,7 @@ async def list_run_findings(
                     server_excerpt=str(cr["server_excerpt"]) if is_auth else "",
                     verification_status=str(cr["verification_status"]),
                     anchor_json=dict(cr["anchor_json"] or {}) if is_auth else {"redacted": True},
-                    verification_detail=dict(cr["verification_detail_json"] or {}),
+                    verification_detail=dict(cr["verification_detail_json"] or {}) if is_auth else {"redacted": True},
                     redacted=not is_auth,
                 )
             )

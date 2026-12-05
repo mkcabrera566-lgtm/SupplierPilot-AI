@@ -12,7 +12,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from app.core.db.tenant import auth_transaction
+from app.core.db.authz_guard import assert_live_authz_in_tx
+from app.core.db.tenant import auth_transaction, tenant_transaction
 from app.core.ids import new_uuid7
 from app.core.security import generate_opaque_token, sha256_bytes
 
@@ -69,10 +70,27 @@ async def create_api_key(
     actor_user_id: UUID,
     payload: CreateApiKeyRequest,
     request_id: str | None,
+    expected_authz_version: int | None = None,
+    session_family_id: UUID | None = None,
+    app_session_factory=None,
 ) -> CreateApiKeyResponse:
     unique_scopes = sorted(set(payload.scopes))
     if not unique_scopes or not set(unique_scopes).issubset(ALLOWED_API_KEY_SCOPES):
         raise HTTPException(status_code=400, detail="Unsupported API key scope requested")
+
+    if app_session_factory is not None:
+        async with tenant_transaction(app_session_factory, tenant_id) as app_sess:
+            proj_ok = await app_sess.scalar(
+                text(
+                    """
+                    SELECT id FROM audit_projects
+                    WHERE tenant_id = :tid AND id = :pid AND deleted_at IS NULL
+                    """
+                ),
+                {"tid": tenant_id, "pid": payload.project_id},
+            )
+            if proj_ok is None:
+                raise HTTPException(status_code=404, detail="Target audit project not found in tenant")
 
     sp_id = new_uuid7()
     key_id = new_uuid7()
@@ -82,7 +100,15 @@ async def create_api_key(
     secret_hash = sha256_bytes(raw_secret)
     expires_at = datetime.now(UTC) + timedelta(days=payload.expires_in_days)
 
-    async with auth_transaction(auth_session_factory) as session:
+    async with tenant_transaction(auth_session_factory, tenant_id) as session:
+        await assert_live_authz_in_tx(
+            session,
+            tenant_id=tenant_id,
+            user_id=actor_user_id,
+            expected_authz_version=expected_authz_version,
+            session_family_id=session_family_id,
+            allowed_roles=("tenant_admin",),
+        )
         await session.execute(
             text(
                 """
@@ -166,8 +192,18 @@ async def revoke_api_key(
     key_id: UUID,
     actor_user_id: UUID,
     request_id: str | None,
+    expected_authz_version: int | None = None,
+    session_family_id: UUID | None = None,
 ) -> ApiKeyItem:
-    async with auth_transaction(auth_session_factory) as session:
+    async with tenant_transaction(auth_session_factory, tenant_id) as session:
+        await assert_live_authz_in_tx(
+            session,
+            tenant_id=tenant_id,
+            user_id=actor_user_id,
+            expected_authz_version=expected_authz_version,
+            session_family_id=session_family_id,
+            allowed_roles=("tenant_admin",),
+        )
         row = (
             await session.execute(
                 text(

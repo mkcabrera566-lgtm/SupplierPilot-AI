@@ -13,6 +13,7 @@ const props = defineProps<{
   modelValue: boolean
   projectId: string
   projectTitle: string
+  initialCapaId?: string
 }>()
 
 const emit = defineEmits<{
@@ -113,9 +114,12 @@ async function loadAll() {
     capas.value = items
     projectDocs.value = projDet.linked_documents || []
     if (items.length > 0) {
-      const targetId = items.some((c) => c.id === selectedCapaId.value)
-        ? selectedCapaId.value
-        : items[0].id
+      const targetId =
+        props.initialCapaId && items.some((c) => c.id === props.initialCapaId)
+          ? props.initialCapaId
+          : items.some((c) => c.id === selectedCapaId.value)
+            ? selectedCapaId.value
+            : items[0].id
       await loadDetail(targetId)
     } else {
       selectedCapaId.value = ''
@@ -231,38 +235,34 @@ watch(
     v-model="visible"
     :title="`CAPA 整改闭环 · ${projectTitle}`"
     size="780px"
+    class="sp-capa-drawer"
     destroy-on-close
   >
     <div class="space-y-4" v-loading="loading">
-      <!-- Top Filter Bar -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-medium">
-          <button
-            v-for="tab in [
-              { key: 'all', label: `全部 (${capas.length})` },
-              { key: 'submitted', label: `待复核 (${capas.filter((c) => c.status === 'submitted').length})` },
-              { key: 'open', label: `待整改 (${capas.filter((c) => c.status === 'open').length})` },
-              { key: 'closed', label: `已关闭 (${capas.filter((c) => c.status === 'closed').length})` },
-            ]"
-            :key="tab.key"
-            type="button"
-            class="px-2.5 py-1 rounded-md border-0 cursor-pointer transition-colors"
-            :class="
-              statusFilter === tab.key
-                ? 'bg-white text-[var(--sp-ink)] shadow-xs'
-                : 'bg-transparent text-[var(--sp-ink-muted)]'
-            "
-            @click="statusFilter = tab.key as typeof statusFilter"
-          >
-            {{ tab.label }}
-          </button>
-        </div>
+      <div class="sp-page-header">
+        <p>跟踪整改提交、复核与关联证据。</p>
         <el-button size="small" plain @click="loadAll">刷新</el-button>
+      </div>
+      <div class="sp-segmented">
+        <button
+          v-for="tab in [
+            { key: 'all', label: `全部 (${capas.length})` },
+            { key: 'submitted', label: `待复核 (${capas.filter((c) => c.status === 'submitted').length})` },
+            { key: 'open', label: `待整改 (${capas.filter((c) => c.status === 'open').length})` },
+            { key: 'closed', label: `已关闭 (${capas.filter((c) => c.status === 'closed').length})` },
+          ]"
+          :key="tab.key"
+          type="button"
+          :aria-pressed="statusFilter === tab.key"
+          @click="statusFilter = tab.key as typeof statusFilter"
+        >
+          {{ tab.label }}
+        </button>
       </div>
 
       <div
         v-if="filteredCapas.length === 0"
-        class="sp-card py-12 px-6 text-center text-xs text-[var(--sp-ink-muted)] space-y-1.5"
+        class="sp-empty space-y-1.5"
       >
         <div class="font-medium text-[var(--sp-ink)]">当前项目暂无匹配的 CAPA 整改单</div>
         <div>请在已签发的「审计任务」详情页展开不通过或待复核检查项，点击「发起 CAPA 整改」。</div>
@@ -275,12 +275,8 @@ watch(
             v-for="item in filteredCapas"
             :key="item.id"
             type="button"
-            class="w-full text-left p-3 rounded-xl border cursor-pointer transition-all"
-            :class="
-              item.id === selectedCapaId
-                ? 'bg-[var(--sp-brand-soft)]/55 border-[var(--sp-brand)]'
-                : 'bg-white border-[var(--sp-border)] hover:border-slate-300'
-            "
+            class="sp-card-interactive w-full text-left p-3 cursor-pointer"
+            :aria-pressed="item.id === selectedCapaId"
             @click="loadDetail(item.id)"
           >
             <div class="flex items-center justify-between gap-2 mb-1">
@@ -304,7 +300,7 @@ watch(
         </div>
 
         <!-- Right CAPA Detail & Submission Timeline -->
-        <div class="md:col-span-7 sp-card p-4 space-y-4" v-loading="detailLoading">
+        <div class="md:col-span-7 min-w-0 sp-card p-4 space-y-4" v-loading="detailLoading">
           <template v-if="detail">
             <div class="space-y-2 pb-3 border-b border-[var(--sp-border)]">
               <div class="flex items-start justify-between gap-2">
@@ -406,16 +402,24 @@ watch(
 
                 <!-- Frozen Evidence Chips -->
                 <div v-if="(sub.evidence || []).length > 0" class="flex flex-wrap gap-1.5 pt-1">
-                  <button
-                    v-for="ev in sub.evidence || []"
-                    :key="ev.document_version_id"
-                    type="button"
-                    class="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-[var(--sp-border)] text-[11px] text-[var(--sp-brand)] hover:border-[var(--sp-brand)] cursor-pointer"
-                    @click="openEvidenceInWorkbench(ev.document_id, ev.document_version_id, ev.original_filename)"
-                  >
-                    <span>{{ ev.original_filename }}</span>
-                    <span class="text-[var(--sp-ink-subtle)]">v{{ ev.version_number }}</span>
-                  </button>
+                  <template v-for="(ev, eIdx) in sub.evidence || []" :key="ev.document_version_id || `redacted-${eIdx}`">
+                    <span
+                      v-if="(ev as any).redacted || !ev.document_id || !ev.document_version_id"
+                      class="sp-pill sp-pill-warning sp-capa-evidence"
+                    >
+                      <span>{{ ev.original_filename }}</span>
+                      <span class="text-amber-700">（已撤权）</span>
+                    </span>
+                    <button
+                      v-else
+                      type="button"
+                      class="sp-pill sp-pill-info sp-capa-evidence cursor-pointer"
+                      @click="openEvidenceInWorkbench(ev.document_id, ev.document_version_id, ev.original_filename)"
+                    >
+                      <span>{{ ev.original_filename }}</span>
+                      <span class="text-[var(--sp-ink-subtle)]">v{{ ev.version_number }}</span>
+                    </button>
+                  </template>
                 </div>
 
                 <div

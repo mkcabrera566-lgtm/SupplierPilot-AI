@@ -211,8 +211,11 @@ async def post_create_api_key_route(
 ):
     return await create_api_key(
         _auth_factory(request),
+        app_session_factory=getattr(request.app.state, "app_session_factory", None),
         tenant_id=principal.tenant_id,
         actor_user_id=principal.user_id,
+        expected_authz_version=principal.authz_version,
+        session_family_id=principal.session_family_id,
         payload=payload,
         request_id=getattr(request.state, "request_id", None),
     )
@@ -229,5 +232,7 @@ async def post_revoke_api_key_route(
         tenant_id=principal.tenant_id,
         key_id=key_id,
         actor_user_id=principal.user_id,
+        expected_authz_version=principal.authz_version,
+        session_family_id=principal.session_family_id,
         request_id=getattr(request.state, "request_id", None),
     )

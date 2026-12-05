@@ -69,18 +69,16 @@ onMounted(load)
 
 <template>
   <div class="space-y-4">
-    <div class="sp-card px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+    <header class="sp-page-header">
       <div>
-        <h2 class="text-base font-semibold text-[var(--sp-ink)] m-0">供应商档案</h2>
-        <p class="text-xs text-[var(--sp-ink-muted)] mt-1 mb-0">
-          统一维护合作供应商主数据、分级属性与业务品类，关联年度及专项合规审计项目。
-        </p>
+        <h2>供应商档案</h2>
+        <p>维护供应商档案、分级与业务品类，供审计项目关联。</p>
       </div>
-      <div class="flex gap-2">
+      <div class="sp-actions">
         <el-button plain @click="load">刷新</el-button>
         <el-button type="primary" @click="dialogOpen = true">新建供应商</el-button>
       </div>
-    </div>
+    </header>
 
     <div class="sp-card overflow-hidden">
       <el-table :data="suppliers" v-loading="loading" stripe>

@@ -559,8 +559,8 @@ async def test_m4_e2e_authz_guard_reports_capa_and_crash_recovery(tmp_path: Path
                     {"tid": tid_a, "pid": project_id, "vid": doc_ver_id},
                 )
             revoked_dl = await client.get(f"/api/v1/reports/{pdf_report_id}/download", headers=auditor_h)
-            assert revoked_dl.status_code == 403
-            assert "EVIDENCE_ACCESS_REVOKED" in revoked_dl.text
+            assert revoked_dl.status_code == 409
+            assert revoked_dl.json()["code"] == "EVIDENCE_ACCESS_REVOKED"
 
             # Re-attach restores download with identical original SHA-256
             reatt = await client.post(

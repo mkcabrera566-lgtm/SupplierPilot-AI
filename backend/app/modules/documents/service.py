@@ -17,6 +17,7 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.core.db.evidence_access import TENANT_WIDE_ROLES
 from app.core.db.tenant import tenant_transaction
 from app.core.ids import new_object_id, new_uuid7
 from app.modules.documents.ooxml_guard import DocumentValidationError, validate_uploaded_file
@@ -37,6 +38,34 @@ from app.modules.documents.schemas import (
 )
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_VERSION_ACCESS_SQL = """
+    :tenant_wide OR dv.uploaded_by = :uid OR EXISTS (
+        SELECT 1
+        FROM project_document_versions pdv
+        JOIN audit_projects ap ON ap.tenant_id = pdv.tenant_id AND ap.id = pdv.project_id
+        JOIN project_memberships pm
+          ON pm.tenant_id = pdv.tenant_id AND pm.project_id = pdv.project_id
+        WHERE pdv.tenant_id = dv.tenant_id AND pdv.document_version_id = dv.id
+          AND pdv.status = 'active' AND ap.deleted_at IS NULL AND pm.user_id = :uid
+    )
+"""
+_DOCUMENT_ACCESS_SQL = """
+    :tenant_wide OR COALESCE(
+        (SELECT dv.uploaded_by FROM document_versions dv
+         WHERE dv.tenant_id = d.tenant_id AND dv.document_id = d.id AND dv.version_number = 1),
+        d.created_by
+    ) = :uid OR EXISTS (
+        SELECT 1
+        FROM document_versions dv
+        JOIN project_document_versions pdv
+          ON pdv.tenant_id = dv.tenant_id AND pdv.document_version_id = dv.id
+        JOIN audit_projects ap ON ap.tenant_id = pdv.tenant_id AND ap.id = pdv.project_id
+        JOIN project_memberships pm
+          ON pm.tenant_id = pdv.tenant_id AND pm.project_id = pdv.project_id
+        WHERE dv.tenant_id = d.tenant_id AND dv.document_id = d.id
+          AND pdv.status = 'active' AND ap.deleted_at IS NULL AND pm.user_id = :uid
+    )
+"""
 
 
 @dataclass(frozen=True)
@@ -115,6 +144,7 @@ async def upload_document(
     *,
     tenant_id: UUID,
     actor_user_id: UUID,
+    actor_role: str,
     file: UploadFile,
     title: str | None,
     supplier_id: UUID | None,
@@ -133,18 +163,38 @@ async def upload_document(
                 await session.execute(
                     text(
                         """
-                        SELECT id, document_id, version_number, byte_size,
-                               content_sha256, detected_mime, upload_status
-                        FROM document_versions
-                        WHERE tenant_id = :tid AND idempotency_key = :ikey
-                        ORDER BY created_at DESC
+                        SELECT dv.id, dv.document_id, dv.version_number, dv.byte_size,
+                               dv.content_sha256, dv.detected_mime, dv.upload_status,
+                               j.id AS job_id
+                        FROM document_versions dv
+                        LEFT JOIN LATERAL (
+                            SELECT bj.id
+                            FROM background_jobs bj
+                            WHERE bj.tenant_id = dv.tenant_id
+                              AND bj.job_type = 'document_parse'
+                              AND bj.resource_id = dv.id
+                            ORDER BY bj.created_at DESC, bj.id DESC
+                            LIMIT 1
+                        ) j ON true
+                        WHERE dv.tenant_id = :tid AND dv.idempotency_key = :ikey
+                          AND dv.uploaded_by = :uid
+                          AND (CAST(:did AS uuid) IS NULL OR dv.document_id = :did)
+                        ORDER BY dv.created_at DESC
                         LIMIT 1
                         """
                     ),
-                    {"tid": tenant_id, "ikey": idempotency_key},
+                    {"tid": tenant_id, "ikey": idempotency_key, "uid": actor_user_id, "did": document_id},
                 )
             ).mappings().one_or_none()
             if existing and existing["upload_status"] == "ready":
+                if document_id is not None:
+                    await _assert_document_append_access(
+                        session,
+                        tenant_id=tenant_id,
+                        document_id=document_id,
+                        actor_user_id=actor_user_id,
+                        actor_role=actor_role,
+                    )
                 return UploadDocumentResponse(
                     document_id=existing["document_id"],
                     version_id=existing["id"],
@@ -153,6 +203,7 @@ async def upload_document(
                     content_sha256_hex=bytes(existing["content_sha256"]).hex(),
                     detected_mime=existing["detected_mime"] or "application/octet-stream",
                     upload_status=existing["upload_status"],
+                    job_id=existing["job_id"],
                 )
 
     tmp_path: Path | None = None
@@ -242,6 +293,13 @@ async def upload_document(
                     )
                     if doc_exists is None:
                         raise HTTPException(status_code=404, detail="Document not found")
+                    await _assert_document_append_access(
+                        session,
+                        tenant_id=tenant_id,
+                        document_id=doc_id,
+                        actor_user_id=actor_user_id,
+                        actor_role=actor_role,
+                    )
                     max_ver = await session.scalar(
                         text(
                             """
@@ -307,17 +365,37 @@ async def upload_document(
                         await session.execute(
                             text(
                                 """
-                                SELECT id, document_id, version_number, byte_size,
-                                       content_sha256, detected_mime, upload_status
-                                FROM document_versions
-                                WHERE tenant_id = :tid AND idempotency_key = :ikey
+                                SELECT dv.id, dv.document_id, dv.version_number, dv.byte_size,
+                                       dv.content_sha256, dv.detected_mime, dv.upload_status,
+                                       j.id AS job_id
+                                FROM document_versions dv
+                                LEFT JOIN LATERAL (
+                                    SELECT bj.id
+                                    FROM background_jobs bj
+                                    WHERE bj.tenant_id = dv.tenant_id
+                                      AND bj.job_type = 'document_parse'
+                                      AND bj.resource_id = dv.id
+                                    ORDER BY bj.created_at DESC, bj.id DESC
+                                    LIMIT 1
+                                ) j ON true
+                                WHERE dv.tenant_id = :tid AND dv.idempotency_key = :ikey
+                                  AND dv.uploaded_by = :uid
+                                  AND (CAST(:did AS uuid) IS NULL OR dv.document_id = :did)
                                 LIMIT 1
                                 """
                             ),
-                            {"tid": tenant_id, "ikey": idempotency_key},
+                            {"tid": tenant_id, "ikey": idempotency_key, "uid": actor_user_id, "did": document_id},
                         )
                     ).mappings().one_or_none()
                     if existing and existing["upload_status"] == "ready":
+                        if document_id is not None:
+                            await _assert_document_append_access(
+                                session,
+                                tenant_id=tenant_id,
+                                document_id=document_id,
+                                actor_user_id=actor_user_id,
+                                actor_role=actor_role,
+                            )
                         return UploadDocumentResponse(
                             document_id=existing["document_id"],
                             version_id=existing["id"],
@@ -326,6 +404,7 @@ async def upload_document(
                             content_sha256_hex=bytes(existing["content_sha256"]).hex(),
                             detected_mime=existing["detected_mime"] or "application/octet-stream",
                             upload_status=existing["upload_status"],
+                            job_id=existing["job_id"],
                         )
             raise HTTPException(
                 status_code=409, detail="Concurrent upload conflict for Idempotency-Key"
@@ -432,12 +511,36 @@ async def upload_document(
             tmp_path.unlink(missing_ok=True)
 
 
-async def list_documents(app_session_factory, *, tenant_id: UUID) -> list[DocumentItem]:
+async def _assert_document_append_access(
+    session, *, tenant_id: UUID, document_id: UUID, actor_user_id: UUID, actor_role: str
+) -> None:
+    allowed = await session.scalar(
+        text(
+            f"""
+            SELECT ({_DOCUMENT_ACCESS_SQL})
+            FROM documents d
+            WHERE d.tenant_id = :tid AND d.id = :did AND d.deleted_at IS NULL
+            """
+        ),
+        {
+            "tid": tenant_id,
+            "did": document_id,
+            "uid": actor_user_id,
+            "tenant_wide": actor_role in TENANT_WIDE_ROLES,
+        },
+    )
+    if not allowed:
+        raise HTTPException(status_code=403, detail="No authorization to append to this document")
+
+
+async def list_documents(
+    app_session_factory, *, tenant_id: UUID, actor_user_id: UUID, actor_role: str
+) -> list[DocumentItem]:
     async with tenant_transaction(app_session_factory, tenant_id) as session:
         rows = (
             await session.execute(
                 text(
-                    """
+                    f"""
                     SELECT d.id, d.supplier_id, d.title, d.doc_type, d.legal_hold, d.created_at,
                            v.id AS v_id, v.version_number, v.original_filename, v.detected_mime,
                            v.byte_size, v.content_sha256, v.upload_status, v.created_at AS v_created_at,
@@ -447,6 +550,7 @@ async def list_documents(app_session_factory, *, tenant_id: UUID) -> list[Docume
                     LEFT JOIN LATERAL (
                         SELECT * FROM document_versions dv
                         WHERE dv.tenant_id = d.tenant_id AND dv.document_id = d.id
+                          AND ({_VERSION_ACCESS_SQL})
                         ORDER BY dv.version_number DESC
                         LIMIT 1
                     ) v ON true
@@ -467,11 +571,12 @@ async def list_documents(app_session_factory, *, tenant_id: UUID) -> list[Docume
                         LIMIT 1
                     ) j ON v.id IS NOT NULL
                     WHERE d.tenant_id = :tid AND d.deleted_at IS NULL
+                      AND ({_DOCUMENT_ACCESS_SQL})
                     ORDER BY d.created_at DESC
                     LIMIT 100
                     """
                 ),
-                {"tid": tenant_id},
+                {"tid": tenant_id, "uid": actor_user_id, "tenant_wide": actor_role in TENANT_WIDE_ROLES},
             )
         ).mappings().all()
         items: list[DocumentItem] = []
@@ -517,18 +622,20 @@ async def _verify_version_access(
     actor_user_id: UUID,
     actor_role: str,
 ) -> None:
-    if actor_role in _TENANT_WIDE_DOC_ROLES or uploaded_by == actor_user_id:
+    if actor_role in TENANT_WIDE_ROLES or uploaded_by == actor_user_id:
         return
     authorized = await session.scalar(
         text(
             """
             SELECT 1
             FROM project_document_versions pdv
+            JOIN audit_projects ap ON ap.tenant_id = pdv.tenant_id AND ap.id = pdv.project_id
             JOIN project_memberships pm
               ON pm.tenant_id = pdv.tenant_id AND pm.project_id = pdv.project_id
             WHERE pdv.tenant_id = :tid
               AND pdv.document_version_id = :vid
               AND pdv.status = 'active'
+              AND ap.deleted_at IS NULL
               AND pm.user_id = :uid
             LIMIT 1
             """
@@ -563,13 +670,15 @@ async def get_document_detail(
         if doc is None:
             raise HTTPException(status_code=404, detail="Document not found")
 
+        tenant_wide = actor_role in TENANT_WIDE_ROLES
+        access_params = {"tid": tenant_id, "did": document_id, "uid": actor_user_id, "tenant_wide": tenant_wide}
         ver_rows = (
             await session.execute(
                 text(
-                    """
+                    f"""
                     SELECT dv.id, dv.document_id, dv.version_number, dv.original_filename,
                            dv.detected_mime, dv.byte_size, dv.content_sha256, dv.upload_status,
-                           dv.uploaded_by, dv.created_at,
+                           dv.created_at,
                            p.id AS parse_id, p.parse_status, p.page_count,
                            j.id AS job_id, j.status AS job_status
                     FROM document_versions dv
@@ -590,33 +699,16 @@ async def get_document_detail(
                         LIMIT 1
                     ) j ON true
                     WHERE dv.tenant_id = :tid AND dv.document_id = :did
+                      AND ({_VERSION_ACCESS_SQL})
                     ORDER BY dv.version_number DESC
                     """
                 ),
-                {"tid": tenant_id, "did": document_id},
+                access_params,
             )
         ).mappings().all()
 
-        if actor_role not in _TENANT_WIDE_DOC_ROLES and doc["created_by"] != actor_user_id:
-            if not ver_rows:
-                raise HTTPException(status_code=403, detail="No authorization to access this document")
-            allowed_any = False
-            for vr in ver_rows:
-                try:
-                    await _verify_version_access(
-                        session,
-                        tenant_id=tenant_id,
-                        version_id=vr["id"],
-                        uploaded_by=vr["uploaded_by"],
-                        actor_user_id=actor_user_id,
-                        actor_role=actor_role,
-                    )
-                    allowed_any = True
-                    break
-                except HTTPException:
-                    continue
-            if not allowed_any:
-                raise HTTPException(status_code=403, detail="No authorization to access this document")
+        if not tenant_wide and doc["created_by"] != actor_user_id and not ver_rows:
+            raise HTTPException(status_code=403, detail="No authorization to access this document")
 
         versions = [
             DocumentVersionItem(
@@ -641,7 +733,7 @@ async def get_document_detail(
         parse_rows = (
             await session.execute(
                 text(
-                    """
+                    f"""
                     SELECT dp.id, dp.parser_name, dp.parser_version, dp.ocr_model_version,
                            dp.parse_status, dp.page_count, dp.warnings_json,
                            dp.created_at, dp.completed_at,
@@ -651,11 +743,12 @@ async def get_document_detail(
                     JOIN document_versions dv
                       ON dv.tenant_id = dp.tenant_id AND dv.id = dp.document_version_id
                     WHERE dp.tenant_id = :tid AND dv.document_id = :did
+                      AND ({_VERSION_ACCESS_SQL})
                     ORDER BY dp.created_at DESC
                     LIMIT 20
                     """
                 ),
-                {"tid": tenant_id, "did": document_id},
+                access_params,
             )
         ).mappings().all()
 
@@ -918,9 +1011,6 @@ async def reparse_document_version(
     )
 
 
-_TENANT_WIDE_DOC_ROLES = frozenset({"tenant_admin", "audit_manager"})
-
-
 async def resolve_download_target(
     app_session_factory,
     storage: StoragePort,
@@ -952,27 +1042,14 @@ async def resolve_download_target(
         if row is None or row["upload_status"] != "ready":
             raise HTTPException(status_code=404, detail="Document version not found")
 
-        # Resource-level authorization (ADR-004, ADR-006):
-        # tenant_admin / audit_manager / uploader OR active project_membership + active project_document_versions link.
-        if actor_role not in _TENANT_WIDE_DOC_ROLES and row["uploaded_by"] != actor_user_id:
-            authorized = await session.scalar(
-                text(
-                    """
-                    SELECT 1
-                    FROM project_document_versions pdv
-                    JOIN project_memberships pm
-                      ON pm.tenant_id = pdv.tenant_id AND pm.project_id = pdv.project_id
-                    WHERE pdv.tenant_id = :tid
-                      AND pdv.document_version_id = :vid
-                      AND pdv.status = 'active'
-                      AND pm.user_id = :uid
-                    LIMIT 1
-                    """
-                ),
-                {"tid": tenant_id, "vid": version_id, "uid": actor_user_id},
-            )
-            if not authorized:
-                raise HTTPException(status_code=403, detail="No authorization to access this document")
+        await _verify_version_access(
+            session,
+            tenant_id=tenant_id,
+            version_id=version_id,
+            uploaded_by=row["uploaded_by"],
+            actor_user_id=actor_user_id,
+            actor_role=actor_role,
+        )
 
     try:
         actual_size = await anyio.to_thread.run_sync(storage.stat, row["storage_key"])

@@ -97,6 +97,8 @@ Copy-Item .env.example .env
 powershell -ExecutionPolicy Bypass -File .\infra\scripts\demo.ps1
 ```
 
+[`demo.ps1`](infra/scripts/demo.ps1) 使用 Compose 开发配置启动 PostgreSQL 和 Redis 并等待就绪，执行带 advisory lock 的 Alembic 迁移，再幂等初始化 `demo-corp` 演示账号。脚本会探测 `/health/ready`。API 尚未启动时，按下一步分别启动 API、Worker 和前端。
+
 ### 2. 启动后端 API、后台 Worker 与前端工作台
 
 ```powershell
@@ -122,21 +124,29 @@ npm run dev
 
 ---
 
-## 真实测得验收与基准证据（本机实测，零估算）
+## 本地验收与评估结果
 
-以下全部数据均在本机（Windows 11 / 16 GB RAM / PostgreSQL 16 + pgvector / Redis 7）执行真实自动化测试与恢复演练测得：
+以下为本轮 Windows 本地验证结果。
 
 | 验证维度 | 实测命令 / 演练场景 | 真实结果 |
 |---|---|---|
-| **全量自动化测试（M1–M4）** | `pytest -v` | **56 / 56 通过**（0 失败） |
-| **多租户隔离与 RLS 安全** | `pytest tests/security/test_tenant_isolation.py` | **15 / 15 通过**（覆盖 32 张业务与 LangGraph 检查点表，`sp_auth` 零业务表读权限） |
-| **静态检查与架构契约** | `ruff check app tests` & `lint-imports` | **0 lint errors**；**3 kept, 0 broken**（108 files, 195 deps） |
-| **前端类型与生产构建** | `npm run build` (`vue-tsc --noEmit && vite build`) | **0 TS errors**，OpenAPI 3.1（55 条路径）零漂移同步 |
-| **80 项中文 PDF / XLSX 渲染** | `test_cjk_pdf_extraction_xlsx_formula_defense_and_80_finding_benchmark` | 中文 PDF **p50 = 273–305 ms**（39.7 KB，文本 100% 无损提取）；安全 XLSX **p50 = 108–129 ms**（14.7 KB，公式注入 100% 转义） |
-| **并发导出与崩溃恢复** | 20 并发同版本 PDF 导出 + 5 轮签发重投恢复 | 逻辑发布报告 **= 1 份**、重复签发 **= 0 次**、摘要一致性 **100%** |
-| **预算清零与提示词注入** | `cap_usd = 0` 实测出站请求 + 嵌入 `E999` 注入指令测试 | 预算拒放时实际出站 HTTP 请求 **= 0**；虚构引文 100% 被拦截降级为 `needs_review` |
-| **隔离备份恢复演练（ADR-012）** | `test_real_pg_backup_and_isolated_restore_drill` (`pg_dump -Fc` + 新库 `pg_restore`) | 备份 **0.31s**（589 KB），隔离恢复 **RTO = 1.38s**，`41` 个 `FORCE RLS` 表完整恢复，对象哈希匹配 **100%** |
-| **基础设施容器内存占用** | `docker stats --no-stream` | PostgreSQL 16：**105.8 MiB**；Redis 7：**11.39 MiB** |
+| **全量自动化测试** | `pytest -v` | **63 通过，0 失败，0 跳过**，用时 **63.45 秒**，1 条依赖弃用预警 |
+| **多租户隔离与 RLS 安全** | 全量测试中的 `tests/security/test_tenant_isolation.py` | **15 / 15 通过** |
+| **静态检查与架构契约** | `ruff check app tests`、`lint-imports` | 两条命令均以 0 退出。Ruff 输出 `All checks passed!`，架构契约结果为 **3 kept, 0 broken**（111 个文件，204 个依赖） |
+| **前端类型与生产构建** | `npm run build` | 类型检查和 Vite 构建通过，退出码 0。Vite 用时 **21.03 秒**，并报告有分块在最小化后仍超过 500 kB |
+| **OpenAPI 一致性** | 比较 `create_app().openapi()` 与 `frontend/openapi.json` | OpenAPI **3.1.0**，**60 条路径**，两个 JSON 的结构与内容一致 |
+| **80 项中文 PDF / XLSX 渲染** | `test_cjk_pdf_extraction_xlsx_formula_defense_and_80_finding_benchmark` | 通过中文 PDF 文本提取与 XLSX 公式注入防护断言 |
+| **隔离备份恢复演练（ADR-012）** | `test_real_pg_backup_and_isolated_restore_drill` | 通过 PostgreSQL 自定义格式转储与隔离恢复演练，校验迁移版本、`FORCE RLS` 覆盖及样本哈希 |
+| **AEAD 备份加密** | `test_backup_crypto_aead_roundtrip_and_tamper_rejection` | 加解密往返通过，错误口令、篡改归档和旧 CBC 格式均被拒绝 |
+
+### 四场景评估基准
+
+在 `backend` 目录运行 `pytest -v tests/eval/test_four_scenario_eval.py`。该测试调用生产环境的证据提取与引文核验代码，在 ISO-9001-QMS、CONTRACT-RISK、TENDER-AUDIT 和 EHS-ESG 四个场景中各执行四项确定性评估，共 **16 项**。本轮结果为合规文本误报率 **0%**、真实风险召回率 **100%**、跨文档同角色日期冲突召回率 **100%**、安全门控准确率 **100%**。安全门控样例覆盖缺失证据时暂缓判定，以及低置信度 OCR 转人工视觉复核。[基准测试源码](backend/tests/eval/test_four_scenario_eval.py)
+
+### 备份与隔离恢复
+
+- [`backup.sh`](infra/scripts/backup.sh) 暂停正在运行的 Compose 写入服务，生成 `pg_dump -Fc`、LocalFS 对象归档和 SHA-256 清单，退出时尝试恢复这些服务。设置 `BACKUP_PASSPHRASE_FILE`（优先）或 `BACKUP_PASSPHRASE` 后，脚本通过 [`backup_crypto.py`](infra/scripts/backup_crypto.py) 输出 `.spbak`。该格式采用 AES-256-GCM 认证加密和 PBKDF2-HMAC-SHA256 派生密钥。未设置口令时输出明文备份目录。
+- [`restore-verify.sh`](infra/scripts/restore-verify.sh) 接收备份目录或 `.spbak` 文件。加密归档使用相同口令验证并解密，随后校验 SHA-256 清单，在临时 PostgreSQL 数据库中恢复转储，并检查迁移版本、`FORCE RLS` 覆盖和数据库引用对象的大小与 SHA-256。加密和解密均需要装有 `cryptography` 的 Python，可通过 `BACKUP_PYTHON` 指定解释器。
 
 ---
 

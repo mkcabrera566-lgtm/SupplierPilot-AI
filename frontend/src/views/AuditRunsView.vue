@@ -282,16 +282,27 @@ async function loadRunsListOnly() {
   )
 }
 
+let runsLoadEpoch = 0
+let runDetailEpoch = 0
+
 async function loadRuns() {
   if (!selectedProjectId.value) return
+  const epoch = ++runsLoadEpoch
   loadingRuns.value = true
+  disconnectStream()
   try {
-    await loadRunsListOnly()
+    const list = await apiFetch<AuditRunSummary[]>(
+      `/api/v1/projects/${selectedProjectId.value}/runs`,
+    )
+    if (epoch !== runsLoadEpoch) return
+    runs.value = list
     const qRun = typeof route.query.runId === 'string' ? route.query.runId : ''
     if (qRun && runs.value.some((r) => r.id === qRun)) {
       selectedRunId.value = qRun
     } else if (runs.value.length > 0 && !runs.value.some((r) => r.id === selectedRunId.value)) {
       selectedRunId.value = runs.value[0].id
+    } else if (runs.value.length === 0) {
+      selectedRunId.value = ''
     }
     if (selectedRunId.value) {
       await loadRunDetail(selectedRunId.value, true)
@@ -299,25 +310,32 @@ async function loadRuns() {
       disconnectStream()
       runDetail.value = null
       findings.value = []
+      runReports.value = []
     }
   } finally {
-    loadingRuns.value = false
+    if (epoch === runsLoadEpoch) {
+      loadingRuns.value = false
+    }
   }
 }
 
 async function loadRunDetail(runId: string, attachStream = true) {
+  const epoch = ++runDetailEpoch
   selectedRunId.value = runId
   const [det, fnd] = await Promise.all([
     apiFetch<AuditRunDetailResponse>(`/api/v1/runs/${runId}`),
     apiFetch<RunFindingItem[]>(`/api/v1/runs/${runId}/findings`),
   ])
+  if (epoch !== runDetailEpoch) return
   runDetail.value = det
   findings.value = fnd
   if (det.status === 'completed') {
     try {
-      runReports.value = await apiFetch<ReportItemResponse[]>(`/api/v1/runs/${runId}/reports`)
+      const reps = await apiFetch<ReportItemResponse[]>(`/api/v1/runs/${runId}/reports`)
+      if (epoch !== runDetailEpoch) return
+      runReports.value = reps
     } catch {
-      runReports.value = []
+      if (epoch === runDetailEpoch) runReports.value = []
     }
   } else {
     runReports.value = []
@@ -373,12 +391,20 @@ async function openCreateCapa(f: RunFindingItem) {
     return
   }
   capaTargetFinding.value = f
-  if (tenantMembers.value.length === 0 && auth.principal?.role === 'tenant_admin') {
-    try {
-      tenantMembers.value = await apiFetch<MemberItem[]>('/api/v1/iam/members')
-    } catch {
-      tenantMembers.value = []
-    }
+  try {
+    const cands = await apiFetch<Array<{ user_id: string; display_name: string; role_label: string }>>(
+      `/api/v1/projects/${runDetail.value.project_id}/member-candidates`,
+    )
+    tenantMembers.value = cands.map((c) => ({
+      user_id: c.user_id,
+      display_name: c.display_name,
+      email: c.role_label,
+      role: 'auditor',
+      status: 'active',
+      authz_version: 1,
+    }))
+  } catch {
+    tenantMembers.value = []
   }
   const defaultDue = new Date(Date.now() + 14 * 86400 * 1000).toISOString().slice(0, 10)
   capaForm.value = {
@@ -399,7 +425,7 @@ async function submitCreateCapa() {
   }
   capaSubmitting.value = true
   try {
-    await apiFetch(`/api/v1/projects/${runDetail.value.project_id}/capa`, {
+    const created = await apiFetch<{ id: string }>(`/api/v1/projects/${runDetail.value.project_id}/capa`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -414,7 +440,11 @@ async function submitCreateCapa() {
       }),
     })
     capaDialogOpen.value = false
-    ElMessage.success('CAPA 整改单已创建，可在「审计项目 → 整改闭环」中跟进与关闭')
+    ElMessage.success('CAPA 整改单已创建，正在跳转至该项目整改闭环抽屉')
+    await router.push({
+      path: '/assets',
+      query: { tab: 'projects', projectId: runDetail.value.project_id, capaId: created.id },
+    })
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '发起 CAPA 整改失败')
   } finally {
@@ -511,54 +541,56 @@ onBeforeUnmount(disconnectStream)
 
 <template>
   <div class="space-y-4">
-    <!-- Clean Business Action Bar -->
-    <div class="sp-card px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3 flex-wrap">
-        <el-select v-model="selectedProjectId" placeholder="选择审计项目" style="width: 300px">
-          <el-option
-            v-for="p in projects"
-            :key="p.id"
-            :label="`${p.title} · ${p.supplier_name}`"
-            :value="p.id"
-          />
-        </el-select>
-        <span
-          v-if="selectedRunId"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border"
-          :class="
-            sseState === 'live'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-              : sseState === 'reconnecting'
-                ? 'bg-amber-50 border-amber-200 text-amber-800'
-                : 'bg-slate-100 border-slate-200 text-slate-600'
-          "
-        >
-          <span
-            class="w-1.5 h-1.5 rounded-full"
-            :class="
-              sseState === 'live'
-                ? 'bg-emerald-500 animate-pulse'
-                : sseState === 'reconnecting'
-                  ? 'bg-amber-500'
-                  : 'bg-slate-400'
-            "
-          ></span>
-          {{ sseState === 'live' ? '实时同步中' : sseState === 'reconnecting' ? '正在重连' : '已同步快照' }}
-        </span>
+    <header class="sp-page-header">
+      <div>
+        <h1>审查任务与报告</h1>
+        <p>跟踪审查批次、核对证据与风险，并下载签发报告。</p>
       </div>
-
-      <div class="flex items-center gap-2">
-        <el-button size="small" plain @click="loadRuns">刷新</el-button>
+      <div class="sp-actions">
+        <el-button plain @click="loadRuns">刷新</el-button>
         <el-button
-          size="small"
           type="primary"
           :loading="startingRun"
           :disabled="!selectedProjectId"
           @click="startRun"
         >
-          + 发起审计任务
+          发起审计任务
         </el-button>
       </div>
+    </header>
+
+    <div class="sp-card p-3 sp-actions">
+      <el-select v-model="selectedProjectId" placeholder="选择审计项目" class="sp-context-select sp-context-select-wide">
+        <el-option
+          v-for="p in projects"
+          :key="p.id"
+          :label="`${p.title} · ${p.supplier_name}`"
+          :value="p.id"
+        />
+      </el-select>
+      <span
+        v-if="selectedRunId"
+        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border"
+        :class="
+          sseState === 'live'
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+            : sseState === 'reconnecting'
+              ? 'bg-amber-50 border-amber-200 text-amber-800'
+              : 'bg-slate-100 border-slate-200 text-slate-600'
+        "
+      >
+        <span
+          class="w-1.5 h-1.5 rounded-full"
+          :class="
+            sseState === 'live'
+              ? 'bg-emerald-500 animate-pulse'
+              : sseState === 'reconnecting'
+                ? 'bg-amber-500'
+                : 'bg-slate-400'
+          "
+        ></span>
+        {{ sseState === 'live' ? '实时同步中' : sseState === 'reconnecting' ? '正在重连' : '已同步快照' }}
+      </span>
     </div>
 
     <!-- 256px Run History List + Flexible Detail Workspace -->
@@ -578,12 +610,8 @@ onBeforeUnmount(disconnectStream)
           v-for="r in runs"
           :key="r.id"
           type="button"
-          class="w-full text-left p-3 rounded-lg border cursor-pointer transition-all block"
-          :class="
-            selectedRunId === r.id
-              ? 'border-[var(--sp-brand)] bg-[var(--sp-brand-soft)]/60'
-              : 'border-[var(--sp-border)] bg-white hover:border-slate-300'
-          "
+          class="sp-card-interactive w-full text-left p-3 cursor-pointer block"
+          :aria-pressed="selectedRunId === r.id"
           @click="loadRunDetail(r.id, true)"
         >
           <div class="flex items-center justify-between gap-2">
@@ -608,7 +636,7 @@ onBeforeUnmount(disconnectStream)
 
       <!-- Right: Pipeline Stepper + 4D Verification Matrix + Collapsible Timeline -->
       <div class="flex-1 min-w-0 w-full space-y-4">
-        <div v-if="!runDetail" class="sp-card p-14 text-center text-sm text-[var(--sp-ink-subtle)]">
+        <div v-if="!runDetail" class="sp-empty">
           请选择左侧审计批次查看执行进度、四维核验矩阵与引文证据。
         </div>
 
@@ -732,7 +760,7 @@ onBeforeUnmount(disconnectStream)
             <!-- Cross-Document Consistency Alert (if any) -->
             <div
               v-if="runDetail.consistency_warnings && runDetail.consistency_warnings.length > 0"
-              class="px-3.5 py-2.5 rounded-lg bg-[var(--sp-warning-bg)] border border-[var(--sp-warning-border)] text-xs text-[var(--sp-warning)] space-y-1"
+              class="sp-notice sp-notice-warning space-y-1"
             >
               <div class="font-semibold">
                 跨文档一致性校验发现 {{ runDetail.consistency_warnings.length }} 项冲突
@@ -743,27 +771,27 @@ onBeforeUnmount(disconnectStream)
             <!-- Collapsible Technical & Budget Metadata -->
             <div
               v-if="showTechMeta"
-              class="p-3.5 rounded-lg bg-[var(--sp-surface-subtle)] border border-[var(--sp-border)] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs"
+              class="grid grid-cols-2 xl:grid-cols-4 gap-2 text-xs"
             >
-              <div>
+              <div class="sp-kpi">
                 <div class="text-[var(--sp-ink-subtle)]">已结算 / 预占预算</div>
                 <div class="font-medium text-[var(--sp-ink)] tabular-nums mt-0.5">
                   ${{ runDetail.settled_usd }} / ${{ runDetail.reserved_usd }}
                 </div>
               </div>
-              <div>
+              <div class="sp-kpi">
                 <div class="text-[var(--sp-ink-subtle)]">累计消耗 Token</div>
                 <div class="font-medium text-[var(--sp-ink)] tabular-nums mt-0.5">
                   {{ runDetail.settled_tokens.toLocaleString() }}
                 </div>
               </div>
-              <div>
+              <div class="sp-kpi">
                 <div class="text-[var(--sp-ink-subtle)]">状态图与规则版本</div>
                 <div class="font-medium text-[var(--sp-ink)] sp-mono mt-0.5">
                   {{ runDetail.graph_version }} · {{ runDetail.rules_version }}
                 </div>
               </div>
-              <div>
+              <div class="sp-kpi">
                 <div class="text-[var(--sp-ink-subtle)]">已签发报告</div>
                 <div class="font-medium text-[var(--sp-ink)] sp-mono mt-0.5 truncate">
                   {{ runDetail.report_ids?.length ? `${runDetail.report_ids[0].slice(0, 12)}…` : '尚未签发' }}

@@ -563,9 +563,12 @@ async def hybrid_search_project(
                             retrieval_status = "degraded"
 
                     for rank, row in enumerate(vec_rows, start=1):
+                        sim = float(row["sim"])
+                        if sim < 0.20:
+                            continue
                         ent = _entry(row["chunk_id"])
                         ent.matched_tracks.add("vector")
-                        ent.vector_similarity = round(float(row["sim"]), 5)
+                        ent.vector_similarity = round(sim, 5)
                         ent.rrf_score += 1.0 / (RRF_K + rank)
 
         # 5. Rank fused candidates, hydrate authorized chunk metadata + authorized parent context

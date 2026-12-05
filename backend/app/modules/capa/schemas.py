@@ -29,16 +29,18 @@ class SubmitCapaEvidenceRequest(BaseModel):
 class ReviewCapaRequest(BaseModel):
     decision: Literal["approve", "reject"]
     comment: str = Field(..., min_length=2, max_length=2000)
+    expected_submission_id: UUID | None = None
 
 
 class CapaEvidenceItem(BaseModel):
-    document_version_id: UUID
-    document_id: UUID
+    document_version_id: UUID | None = None
+    document_id: UUID | None = None
     document_title: str
     original_filename: str
     version_number: int
     note: str = ""
     attached_at: datetime
+    redacted: bool = False
 
 
 class CapaSubmissionItem(BaseModel):

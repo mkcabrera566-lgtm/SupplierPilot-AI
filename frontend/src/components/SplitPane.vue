@@ -99,7 +99,7 @@ function checkViewport() {
 const gridStyle = computed(() => {
   if (isNarrow.value) return {}
   return {
-    gridTemplateColumns: `minmax(${props.minLeftPx}px, ${ratio.value.toFixed(2)}%) 12px minmax(${props.minRightPx}px, 1fr)`,
+    gridTemplateColumns: `minmax(${props.minLeftPx}px, min(${ratio.value.toFixed(2)}%, calc(100% - ${props.minRightPx + 12}px))) 12px minmax(${props.minRightPx}px, 1fr)`,
   }
 })
 
@@ -128,33 +128,23 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex flex-col flex-1 min-h-0">
+  <div class="flex flex-col flex-1 min-w-0 min-h-0">
     <!-- Narrow Viewport Segmented Tab Switcher (preserves both panes & drafts) -->
     <div
       v-if="isNarrow"
       class="px-4 py-2 bg-white border-b border-[var(--sp-border)] flex items-center gap-2 shrink-0"
     >
-      <div class="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-medium">
+      <div class="sp-segmented">
         <button
           type="button"
-          class="px-3 py-1.5 rounded-md border-0 cursor-pointer transition-colors"
-          :class="
-            activeMobileTab === 'left'
-              ? 'bg-white text-[var(--sp-ink)] shadow-xs'
-              : 'bg-transparent text-[var(--sp-ink-muted)]'
-          "
+          :aria-pressed="activeMobileTab === 'left'"
           @click="activeMobileTab = 'left'"
         >
           {{ leftLabel }}
         </button>
         <button
           type="button"
-          class="px-3 py-1.5 rounded-md border-0 cursor-pointer transition-colors"
-          :class="
-            activeMobileTab === 'right'
-              ? 'bg-white text-[var(--sp-ink)] shadow-xs'
-              : 'bg-transparent text-[var(--sp-ink-muted)]'
-          "
+          :aria-pressed="activeMobileTab === 'right'"
           @click="activeMobileTab = 'right'"
         >
           {{ rightLabel }}

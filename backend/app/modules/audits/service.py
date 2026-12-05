@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from uuid import UUID
 
@@ -9,6 +10,11 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.core.db.authz_guard import assert_live_authz_in_tx
+from app.core.db.evidence_access import (
+    assert_project_membership,
+    assert_source_version_authorized,
+)
 from app.core.db.tenant import auth_transaction, tenant_transaction
 from app.core.ids import new_uuid7
 from app.modules.audits.schemas import (
@@ -20,6 +26,7 @@ from app.modules.audits.schemas import (
     ChecklistItemResponse,
     ChecklistTemplateItemInput,
     LinkedDocumentVersionResponse,
+    MemberCandidateItem,
     ProjectMemberResponse,
     ProjectMemberUpsertRequest,
     QuickSetupProjectRequest,
@@ -398,7 +405,8 @@ async def create_project(
                         """
                         SELECT items_json, scoring_rules_version
                         FROM audit_templates
-                        WHERE tenant_id = :tid AND id = :tmpl_id
+                        WHERE tenant_id = :tid AND id = :tmpl_id AND is_active = true
+                        FOR SHARE
                         """
                     ),
                     {"tid": tenant_id, "tmpl_id": payload.template_id},
@@ -597,7 +605,11 @@ async def get_project_detail(
                       ON dv.tenant_id = pdv.tenant_id AND dv.id = pdv.document_version_id
                     JOIN documents d
                       ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
-                    WHERE pdv.tenant_id = :tid AND pdv.project_id = :pid AND pdv.status = 'active'
+                    WHERE pdv.tenant_id = :tid
+                      AND pdv.project_id = :pid
+                      AND pdv.status = 'active'
+                      AND dv.upload_status = 'ready'
+                      AND d.deleted_at IS NULL
                     ORDER BY pdv.added_at DESC
                     """
                 ),
@@ -626,6 +638,9 @@ async def get_project_detail(
         )
 
 
+_DOC_MUTATE_ROLES = ("tenant_admin", "audit_manager", "auditor")
+
+
 async def attach_document_version(
     app_session_factory,
     *,
@@ -635,40 +650,54 @@ async def attach_document_version(
     actor_user_id: UUID,
     actor_role: str,
     request_id: str | None,
+    expected_authz_version: int | None = None,
+    session_family_id: UUID | None = None,
 ) -> None:
     async with tenant_transaction(app_session_factory, tenant_id) as session:
-        await _assert_project_access(
+        live_role = actor_role
+        if expected_authz_version is not None or session_family_id is not None:
+            live_role, _ = await assert_live_authz_in_tx(
+                session,
+                tenant_id=tenant_id,
+                user_id=actor_user_id,
+                expected_authz_version=expected_authz_version,
+                session_family_id=session_family_id,
+                allowed_roles=_DOC_MUTATE_ROLES,
+            )
+
+        await assert_project_membership(
             session,
             tenant_id=tenant_id,
             project_id=project_id,
             actor_user_id=actor_user_id,
-            actor_role=actor_role,
+            actor_role=live_role,
+            lock=True,
         )
-        proj_ok = await session.scalar(
-            text(
-                "SELECT id FROM audit_projects WHERE tenant_id = :tid AND id = :pid AND deleted_at IS NULL FOR SHARE"
-            ),
-            {"tid": tenant_id, "pid": project_id},
-        )
-        if proj_ok is None:
-            raise HTTPException(status_code=404, detail="Audit project not found")
 
-        dv_ok = await session.scalar(
+        # Lock an existing link before source authorization can take a share lock on it.
+        link_status = await session.scalar(
             text(
                 """
-                SELECT dv.id FROM document_versions dv
-                JOIN documents d ON d.tenant_id = dv.tenant_id AND d.id = dv.document_id
-                WHERE dv.tenant_id = :tid
-                  AND dv.id = :vid
-                  AND dv.upload_status = 'ready'
-                  AND d.deleted_at IS NULL
-                FOR SHARE OF d
+                SELECT status FROM project_document_versions
+                WHERE tenant_id = :tid AND project_id = :pid AND document_version_id = :vid
+                FOR UPDATE
                 """
             ),
-            {"tid": tenant_id, "vid": document_version_id},
+            {"tid": tenant_id, "pid": project_id, "vid": document_version_id},
         )
-        if dv_ok is None:
-            raise HTTPException(status_code=404, detail="Ready document version not found")
+        if link_status == "active":
+            return
+
+        # New or revoked links require independent access to the source.
+        await assert_source_version_authorized(
+            session,
+            tenant_id=tenant_id,
+            version_id=document_version_id,
+            actor_user_id=actor_user_id,
+            actor_role=live_role,
+            lock=True,
+            require_ready=True,
+        )
 
         await session.execute(
             text(
@@ -722,27 +751,55 @@ async def revoke_document_version(
     actor_user_id: UUID,
     actor_role: str,
     request_id: str | None,
+    expected_authz_version: int | None = None,
+    session_family_id: UUID | None = None,
 ) -> None:
     async with tenant_transaction(app_session_factory, tenant_id) as session:
-        await _assert_project_access(
+        live_role = actor_role
+        if expected_authz_version is not None or session_family_id is not None:
+            live_role, _ = await assert_live_authz_in_tx(
+                session,
+                tenant_id=tenant_id,
+                user_id=actor_user_id,
+                expected_authz_version=expected_authz_version,
+                session_family_id=session_family_id,
+                allowed_roles=_DOC_MUTATE_ROLES,
+            )
+
+        await assert_project_membership(
             session,
             tenant_id=tenant_id,
             project_id=project_id,
             actor_user_id=actor_user_id,
-            actor_role=actor_role,
+            actor_role=live_role,
+            lock=True,
         )
-        res = await session.execute(
+        link_status = await session.scalar(
             text(
                 """
-                UPDATE project_document_versions
-                SET status = 'revoked'
+                SELECT status
+                FROM project_document_versions
                 WHERE tenant_id = :tid AND project_id = :pid AND document_version_id = :vid
+                FOR UPDATE
                 """
             ),
             {"tid": tenant_id, "pid": project_id, "vid": document_version_id},
         )
-        if res.rowcount == 0:
+        if link_status is None:
             raise HTTPException(status_code=404, detail="Project document link not found")
+        if link_status != "active":
+            return
+
+        await session.execute(
+            text(
+                """
+                UPDATE project_document_versions
+                SET status = 'revoked'
+                WHERE tenant_id = :tid AND project_id = :pid AND document_version_id = :vid AND status = 'active'
+                """
+            ),
+            {"tid": tenant_id, "pid": project_id, "vid": document_version_id},
+        )
         await session.execute(
             text(
                 """
@@ -875,6 +932,132 @@ async def bootstrap_preset_templates(
     return await list_templates(app_session_factory, tenant_id=tenant_id)
 
 
+_ROLE_LABELS = {
+    "tenant_admin": "租户管理员",
+    "audit_manager": "审计经理",
+    "reviewer": "独立复核员",
+    "auditor": "审计员",
+    "viewer": "只读观察员",
+}
+
+
+def _supplier_name_advisory_key(tenant_id: UUID, legal_name: str) -> int:
+    digest = hashlib.sha256(f"sp:supplier:{tenant_id}:{legal_name}".encode()).digest()[:8]
+    return int.from_bytes(digest, byteorder="big", signed=True)
+
+
+async def list_reviewer_candidates(
+    auth_session_factory,
+    *,
+    tenant_id: UUID,
+    actor_user_id: UUID,
+    q: str = "",
+    limit: int = 20,
+) -> list[MemberCandidateItem]:
+    """Return minimal identity cards of eligible independent reviewers in the same tenant."""
+    if auth_session_factory is None:
+        return []
+    safe_limit = max(1, min(int(limit), 50))
+    pattern = f"%{q.strip()}%" if q.strip() else None
+    async with auth_transaction(auth_session_factory) as auth_sess:
+        rows = (
+            await auth_sess.execute(
+                text(
+                    """
+                    SELECT u.id AS user_id, u.display_name, m.role
+                    FROM auth_memberships m
+                    JOIN auth_users u ON u.id = m.user_id
+                    WHERE m.tenant_id = :tid
+                      AND m.status = 'active'
+                      AND u.status = 'active'
+                      AND m.user_id <> :actor
+                      AND m.role IN ('reviewer', 'audit_manager', 'tenant_admin')
+                      AND (CAST(:pat AS text) IS NULL OR u.display_name ILIKE CAST(:pat AS text))
+                    ORDER BY CASE m.role WHEN 'reviewer' THEN 0 WHEN 'audit_manager' THEN 1 ELSE 2 END,
+                             u.display_name ASC
+                    LIMIT :lim
+                    """
+                ),
+                {"tid": tenant_id, "actor": actor_user_id, "pat": pattern, "lim": safe_limit},
+            )
+        ).mappings().all()
+        return [
+            MemberCandidateItem(
+                user_id=r["user_id"],
+                display_name=str(r["display_name"]),
+                role_label=_ROLE_LABELS.get(str(r["role"]), str(r["role"])),
+            )
+            for r in rows
+        ]
+
+
+async def list_project_member_candidates(
+    app_session_factory,
+    auth_session_factory,
+    *,
+    tenant_id: UUID,
+    project_id: UUID,
+    actor_user_id: UUID,
+    actor_role: str,
+) -> list[MemberCandidateItem]:
+    """Return minimal identity cards of active members authorized on this project (for CAPA assignment)."""
+    async with tenant_transaction(app_session_factory, tenant_id) as session:
+        await assert_project_membership(
+            session,
+            tenant_id=tenant_id,
+            project_id=project_id,
+            actor_user_id=actor_user_id,
+            actor_role=actor_role,
+            lock=False,
+        )
+        pm_rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT user_id, project_role
+                    FROM project_memberships
+                    WHERE tenant_id = :tid AND project_id = :pid
+                    """
+                ),
+                {"tid": tenant_id, "pid": project_id},
+            )
+        ).mappings().all()
+    proj_roles: dict[UUID, str] = {r["user_id"]: str(r["project_role"]) for r in pm_rows}
+    if auth_session_factory is None:
+        return []
+    async with auth_transaction(auth_session_factory) as auth_sess:
+        auth_rows = (
+            await auth_sess.execute(
+                text(
+                    """
+                    SELECT u.id AS user_id, u.display_name, m.role
+                    FROM auth_memberships m
+                    JOIN auth_users u ON u.id = m.user_id
+                    WHERE m.tenant_id = :tid
+                      AND m.status = 'active'
+                      AND u.status = 'active'
+                      AND (
+                          m.role IN ('tenant_admin', 'audit_manager')
+                          OR m.user_id = ANY(CAST(:uids AS uuid[]))
+                      )
+                    ORDER BY u.display_name ASC
+                    LIMIT 100
+                    """
+                ),
+                {"tid": tenant_id, "uids": list(proj_roles.keys())},
+            )
+        ).mappings().all()
+        return [
+            MemberCandidateItem(
+                user_id=r["user_id"],
+                display_name=str(r["display_name"]),
+                role_label=_ROLE_LABELS.get(str(r["role"]), str(r["role"])),
+                project_role=proj_roles.get(r["user_id"], "manager" if r["role"] in _TENANT_WIDE_ROLES else None),
+            )
+            for r in auth_rows
+        ]
+
+
 async def quick_setup_project(
     app_session_factory,
     auth_session_factory,
@@ -885,75 +1068,126 @@ async def quick_setup_project(
     payload: QuickSetupProjectRequest,
     request_id: str | None,
 ) -> AuditProjectDetail:
-    """One-step project orchestration for Quick Smart Audit: auto-finds/creates target, checklists & memberships."""
+    """One-step project orchestration with least-privilege membership & explicit reviewer selection."""
     target_name = payload.target_name.strip()
     project_title = payload.project_title.strip()
 
-    reviewer_ids: list[UUID] = []
-    if auth_session_factory is not None:
+    explicit_reviewer_id: UUID | None = payload.reviewer_user_id
+    if explicit_reviewer_id is not None:
+        if explicit_reviewer_id == actor_user_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Independent reviewer cannot be the same user as the project creator (SoD)",
+            )
+        if auth_session_factory is None:
+            raise HTTPException(status_code=503, detail="Authorization store unavailable")
         async with auth_transaction(auth_session_factory) as auth_sess:
-            reviewer_ids = list(
+            ok_reviewer = await auth_sess.scalar(
+                text(
+                    """
+                    SELECT 1
+                    FROM auth_memberships m
+                    JOIN auth_users u ON u.id = m.user_id
+                    WHERE m.tenant_id = :tid
+                      AND m.user_id = :ruid
+                      AND m.status = 'active'
+                      AND u.status = 'active'
+                      AND m.role IN ('reviewer', 'audit_manager', 'tenant_admin')
+                    """
+                ),
+                {"tid": tenant_id, "ruid": explicit_reviewer_id},
+            )
+            if not ok_reviewer:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Selected reviewer is not an active eligible reviewer in this tenant",
+                )
+
+    async with tenant_transaction(app_session_factory, tenant_id) as session:
+        # 1. Resolve supplier by explicit supplier_id or serialized advisory-locked exact legal_name lookup
+        if payload.supplier_id is not None:
+            supplier_id = await session.scalar(
+                text(
+                    """
+                    SELECT id FROM suppliers
+                    WHERE tenant_id = :tid AND id = :sid AND deleted_at IS NULL
+                    FOR SHARE
+                    """
+                ),
+                {"tid": tenant_id, "sid": payload.supplier_id},
+            )
+            if supplier_id is None:
+                raise HTTPException(status_code=404, detail="Selected supplier not found")
+        else:
+            lock_key = _supplier_name_advisory_key(tenant_id, target_name)
+            await session.execute(text("SELECT pg_advisory_xact_lock(:lk)"), {"lk": lock_key})
+            matched_suppliers = list(
                 (
-                    await auth_sess.execute(
+                    await session.execute(
                         text(
                             """
-                            SELECT user_id
-                            FROM auth_memberships
-                            WHERE tenant_id = :tid
-                              AND status = 'active'
-                              AND role IN ('reviewer', 'audit_manager', 'tenant_admin')
+                            SELECT id FROM suppliers
+                            WHERE tenant_id = :tid AND legal_name = :name AND deleted_at IS NULL
+                            ORDER BY created_at DESC
+                            FOR SHARE
                             """
                         ),
-                        {"tid": tenant_id},
+                        {"tid": tenant_id, "name": target_name},
                     )
                 ).scalars().all()
             )
+            if len(matched_suppliers) > 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Multiple active suppliers share this legal name; please specify supplier_id",
+                )
+            if len(matched_suppliers) == 1:
+                supplier_id = matched_suppliers[0]
+            else:
+                supplier_id = new_uuid7()
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO suppliers (tenant_id, id, legal_name, tier, category)
+                        VALUES (:tid, :sid, :name, 'Tier-1', :cat)
+                        """
+                    ),
+                    {
+                        "tid": tenant_id,
+                        "sid": supplier_id,
+                        "name": target_name,
+                        "cat": (payload.category or "合规审查对象").strip(),
+                    },
+                )
 
-    async with tenant_transaction(app_session_factory, tenant_id) as session:
-        # 1. Reuse existing target org by exact legal_name or create a new one
-        supplier_id = await session.scalar(
-            text(
-                """
-                SELECT id FROM suppliers
-                WHERE tenant_id = :tid AND legal_name = :name AND deleted_at IS NULL
-                ORDER BY created_at DESC
-                LIMIT 1
-                """
-            ),
-            {"tid": tenant_id, "name": target_name},
-        )
-        if supplier_id is None:
-            supplier_id = new_uuid7()
-            await session.execute(
-                text(
-                    """
-                    INSERT INTO suppliers (tenant_id, id, legal_name, tier, category)
-                    VALUES (:tid, :sid, :name, 'Tier-1', :cat)
-                    """
-                ),
-                {
-                    "tid": tenant_id,
-                    "sid": supplier_id,
-                    "name": target_name,
-                    "cat": (payload.category or "合规审查对象").strip(),
-                },
-            )
-
-        # 2. Resolve checklist items (explicit custom_items > selected template_id > fallback default)
+        # 2. Resolve checklist items & authoritative rule_version (custom_items XOR template_id > fallback preset)
         checklist_items_data: list[dict] = []
         template_id = payload.template_id
+        rule_version = "rules-v1"
         if payload.custom_items:
+            template_id = None
             checklist_items_data = [item.model_dump(mode="json") for item in payload.custom_items]
         elif template_id is not None:
-            tpl_items = await session.scalar(
-                text("SELECT items_json FROM audit_templates WHERE tenant_id = :tid AND id = :tpl"),
-                {"tid": tenant_id, "tpl": template_id},
-            )
-            if tpl_items is None:
-                raise HTTPException(status_code=404, detail="Selected compliance template not found")
-            checklist_items_data = list(tpl_items or [])
+            tpl_row = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT items_json, scoring_rules_version
+                        FROM audit_templates
+                        WHERE tenant_id = :tid AND id = :tpl AND is_active = true
+                        FOR SHARE
+                        """
+                    ),
+                    {"tid": tenant_id, "tpl": template_id},
+                )
+            ).mappings().one_or_none()
+            if tpl_row is None:
+                raise HTTPException(status_code=404, detail="Active compliance template not found")
+            checklist_items_data = list(tpl_row["items_json"] or [])
+            rule_version = str(tpl_row["scoring_rules_version"] or "rules-v1")
         else:
             checklist_items_data = list(PRESET_COMPLIANCE_PLAYBOOKS[0]["items"])
+            rule_version = str(PRESET_COMPLIANCE_PLAYBOOKS[0].get("scoring_rules_version") or "rules-v1")
 
         # 3. Create project
         project_id = new_uuid7()
@@ -976,7 +1210,7 @@ async def quick_setup_project(
             },
         )
 
-        # 4. Snapshot checklist items onto the project
+        # 4. Snapshot checklist items onto the project with resolved rule_version
         for idx, item in enumerate(checklist_items_data, start=1):
             await session.execute(
                 text(
@@ -988,7 +1222,7 @@ async def quick_setup_project(
                     )
                     VALUES (
                         :tid, :id, :pid, :code, :title, :req,
-                        :weight, :sev, :allow_miss, CAST(:doc_types AS text[]), 'rules-v1', :ord
+                        :weight, :sev, :allow_miss, CAST(:doc_types AS text[]), :rule_ver, :ord
                     )
                     """
                 ),
@@ -1003,11 +1237,12 @@ async def quick_setup_project(
                     "sev": str(item.get("severity_default") or "major"),
                     "allow_miss": bool(item.get("allow_missing_evidence_fail", False)),
                     "doc_types": list(item.get("required_doc_types") or []),
+                    "rule_ver": rule_version,
                     "ord": idx,
                 },
             )
 
-        # 5. Auto-grant project access to actor + independent reviewers in this tenant
+        # 5. Least-privilege project membership: creator + optional explicitly chosen reviewer ONLY
         actor_proj_role = "manager" if actor_role in ("tenant_admin", "audit_manager") else "auditor"
         await session.execute(
             text(
@@ -1019,9 +1254,7 @@ async def quick_setup_project(
             ),
             {"tid": tenant_id, "id": new_uuid7(), "pid": project_id, "uid": actor_user_id, "role": actor_proj_role},
         )
-        for ruid in reviewer_ids:
-            if ruid == actor_user_id:
-                continue
+        if explicit_reviewer_id is not None:
             await session.execute(
                 text(
                     """
@@ -1030,7 +1263,7 @@ async def quick_setup_project(
                     ON CONFLICT (tenant_id, project_id, user_id) DO NOTHING
                     """
                 ),
-                {"tid": tenant_id, "id": new_uuid7(), "pid": project_id, "uid": ruid},
+                {"tid": tenant_id, "id": new_uuid7(), "pid": project_id, "uid": explicit_reviewer_id},
             )
 
         await session.execute(
@@ -1057,6 +1290,8 @@ async def quick_setup_project(
                         "target_name": target_name,
                         "project_title": project_title,
                         "checklist_count": len(checklist_items_data),
+                        "rule_version": rule_version,
+                        "reviewer_user_id": str(explicit_reviewer_id) if explicit_reviewer_id else None,
                     }
                 ),
             },

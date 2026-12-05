@@ -48,7 +48,9 @@ async def get_documents(
     principal: Annotated[CurrentPrincipal, Depends(get_current_principal)],
 ):
     factory, _ = _deps(request)
-    return await list_documents(factory, tenant_id=principal.tenant_id)
+    return await list_documents(
+        factory, tenant_id=principal.tenant_id, actor_user_id=principal.user_id, actor_role=principal.role
+    )
 
 
 @router.post("/upload", response_model=UploadDocumentResponse, status_code=201)
@@ -69,6 +71,7 @@ async def post_upload_document(
         storage,
         tenant_id=principal.tenant_id,
         actor_user_id=principal.user_id,
+        actor_role=principal.role,
         file=file,
         title=title,
         supplier_id=supplier_id,

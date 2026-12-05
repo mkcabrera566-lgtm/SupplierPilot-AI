@@ -181,14 +181,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="space-y-4">
-    <div class="sp-card px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+    <header class="sp-page-header">
       <div>
-        <h2 class="text-base font-semibold text-[var(--sp-ink)] m-0">证据文档库</h2>
-        <p class="text-xs text-[var(--sp-ink-muted)] mt-1 mb-0">
-          支持 PDF（含扫描件识别）、Word (.docx) 与 Excel (.xlsx/.xls)，上传后自动解析并建立可溯源证据索引。
-        </p>
+        <h2>证据文档库</h2>
+        <p>上传 PDF、Word 或 Excel 文件，解析后可检索原文证据。</p>
       </div>
-      <div class="flex flex-wrap gap-2 items-center">
+      <div class="sp-actions">
         <el-input
           v-model="searchText"
           placeholder="搜索标题或文件名…"
@@ -208,7 +206,7 @@ onBeforeUnmount(() => {
           </el-button>
         </label>
       </div>
-    </div>
+    </header>
 
     <div class="sp-card overflow-hidden">
       <el-table :data="filteredDocuments" v-loading="loading" stripe>

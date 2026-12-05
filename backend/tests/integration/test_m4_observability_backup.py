@@ -166,7 +166,7 @@ def test_real_pg_backup_and_isolated_restore_drill(tmp_path: Path):
         )
         rto_s = time.perf_counter() - t_restore_start
 
-        assert rev == "0012_m4_service_keys"
+        assert rev == "0013_api_key_live_authz"
         assert rls_count >= 35
         assert hashlib.sha256(dump_path.read_bytes()).hexdigest() == dump_sha
         assert hashlib.sha256(obj_path.read_bytes()).hexdigest() == expected_obj_sha

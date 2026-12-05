@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { apiFetch, type AuditProjectItem, type SupplierItem } from '../api/client'
 import CapaDrawer from '../components/CapaDrawer.vue'
 
+const route = useRoute()
 const router = useRouter()
 const projects = ref<AuditProjectItem[]>([])
 const suppliers = ref<SupplierItem[]>([])
@@ -16,12 +17,40 @@ const form = ref({ title: '', supplier_id: '' })
 const capaDrawerOpen = ref(false)
 const capaProjectId = ref('')
 const capaProjectTitle = ref('')
+const capaInitialId = ref('')
 
-function openCapa(project: AuditProjectItem) {
+function openCapa(project: AuditProjectItem, initialCapaId = '') {
   capaProjectId.value = project.id
   capaProjectTitle.value = project.title
+  capaInitialId.value = initialCapaId
   capaDrawerOpen.value = true
 }
+
+function tryOpenCapaFromQuery() {
+  const qProj = typeof route.query.projectId === 'string' ? route.query.projectId : ''
+  const qCapa = typeof route.query.capaId === 'string' ? route.query.capaId : ''
+  if (!qProj || projects.value.length === 0) return
+  const matched = projects.value.find((p) => p.id === qProj)
+  if (matched) {
+    openCapa(matched, qCapa)
+  }
+}
+
+watch(
+  () => [route.query.projectId, route.query.capaId],
+  () => {
+    tryOpenCapaFromQuery()
+  },
+)
+
+watch(capaDrawerOpen, (open) => {
+  if (!open && (route.query.projectId || route.query.capaId)) {
+    const cleaned = { ...route.query }
+    delete cleaned.projectId
+    delete cleaned.capaId
+    void router.replace({ path: route.path, query: cleaned })
+  }
+})
 
 async function load() {
   loading.value = true
@@ -32,6 +61,7 @@ async function load() {
     ])
     projects.value = p
     suppliers.value = s
+    tryOpenCapaFromQuery()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载审计项目失败')
   } finally {
@@ -105,18 +135,16 @@ onMounted(load)
 
 <template>
   <div class="space-y-4">
-    <div class="sp-card px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+    <header class="sp-page-header">
       <div>
-        <h2 class="text-base font-semibold text-[var(--sp-ink)] m-0">审计项目</h2>
-        <p class="text-xs text-[var(--sp-ink-muted)] mt-1 mb-0">
-          按供应商与合规周期组织审计项目，快速跳转至审计任务执行与证据原文检索。
-        </p>
+        <h2>审计项目</h2>
+        <p>按供应商管理审查项目，查看审计任务、整改进度与原文证据。</p>
       </div>
-      <div class="flex gap-2">
+      <div class="sp-actions">
         <el-button plain @click="load">刷新</el-button>
         <el-button type="primary" @click="dialogOpen = true">新建项目</el-button>
       </div>
-    </div>
+    </header>
 
     <div class="sp-card overflow-hidden">
       <el-table :data="projects" v-loading="loading" stripe>
@@ -164,7 +192,7 @@ onMounted(load)
 
         <template #empty>
           <div class="py-10 text-center text-xs text-[var(--sp-ink-muted)]">
-            暂无审计项目，点击右上角「新建项目」发起供应商合规审计
+            暂无审计项目。新建项目后可发起供应商合规审计。
           </div>
         </template>
       </el-table>
@@ -198,6 +226,7 @@ onMounted(load)
       v-model="capaDrawerOpen"
       :project-id="capaProjectId"
       :project-title="capaProjectTitle"
+      :initial-capa-id="capaInitialId"
     />
   </div>
 </template>

@@ -355,7 +355,7 @@ onBeforeUnmount(() => {
   >
     <!-- Dark Slate Viewer Chrome (#1E293B) -->
     <div
-      class="h-11 shrink-0 flex items-center justify-between px-3.5 bg-[var(--sp-pdf-chrome)] border-b border-slate-700/80 text-slate-200 text-xs gap-2"
+      class="min-h-11 shrink-0 flex flex-wrap items-center justify-between px-3 py-1.5 bg-[var(--sp-pdf-chrome)] border-b border-slate-700/80 text-slate-200 text-xs gap-2"
     >
       <div class="flex items-center gap-2 min-w-0">
         <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
@@ -370,7 +370,7 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div class="flex items-center gap-1 shrink-0">
+      <div class="flex flex-wrap items-center gap-1 min-w-0">
         <button
           type="button"
           class="w-7 h-7 rounded-md bg-slate-800/80 hover:bg-slate-700 disabled:opacity-35 text-slate-200 cursor-pointer border border-slate-700/70 flex items-center justify-center transition-colors"

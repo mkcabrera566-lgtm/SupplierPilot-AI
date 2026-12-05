@@ -47,7 +47,9 @@ const egressForm = ref({
   default_model_version: 'sp-audit-rules-v1',
   compat_base_url: '',
   compat_api_key: '',
+  openai_api_key: '',
   google_api_key: '',
+  anthropic_api_key: '',
 })
 
 // API Key create dialog
@@ -121,7 +123,9 @@ async function loadAll() {
         (e.configured_endpoints?.openai_compatible as { base_url?: string } | undefined)?.base_url || '',
       ),
       compat_api_key: '',
+      openai_api_key: '',
       google_api_key: '',
+      anthropic_api_key: '',
     }
 
     if (isAdmin.value) {
@@ -206,8 +210,14 @@ async function saveEgressPolicy() {
     if (egressForm.value.compat_api_key.trim()) {
       provider_api_keys.openai_compatible = egressForm.value.compat_api_key.trim()
     }
+    if (egressForm.value.openai_api_key.trim()) {
+      provider_api_keys.openai = egressForm.value.openai_api_key.trim()
+    }
     if (egressForm.value.google_api_key.trim()) {
       provider_api_keys.google = egressForm.value.google_api_key.trim()
+    }
+    if (egressForm.value.anthropic_api_key.trim()) {
+      provider_api_keys.anthropic = egressForm.value.anthropic_api_key.trim()
     }
 
     egress.value = await apiFetch<EgressPolicyResponse>('/api/v1/governance/egress-policy', {
@@ -223,7 +233,9 @@ async function saveEgressPolicy() {
       }),
     })
     egressForm.value.compat_api_key = ''
+    egressForm.value.openai_api_key = ''
     egressForm.value.google_api_key = ''
+    egressForm.value.anthropic_api_key = ''
     ElMessage.success('模型路由与出口策略已加密保存，后续新发起的审计任务将自动冻结该配置')
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存策略失败')
@@ -273,15 +285,19 @@ async function submitCreateApiKey() {
 async function confirmRevokeKey(item: ApiKeyItem) {
   try {
     await ElMessageBox.confirm(
-      `确认立即吊销密钥「${item.name}」（${item.public_id}）？吊销后所有使用该密钥的请求将立刻返回 401。`,
+      `确认立即吊销密钥「${item.name}」（${item.public_id}）？吊销后所有使用该密钥的新请求将立刻返回 401。`,
       '吊销只读 API Key',
       { type: 'warning', confirmButtonText: '确认吊销', cancelButtonText: '取消' },
     )
-    await apiFetch(`/api/v1/iam/api-keys/${item.id}/revoke`, { method: 'POST' })
-    ElMessage.success('API Key 已即时吊销')
-    await loadAll()
   } catch {
-    // cancelled or error handled
+    return
+  }
+  try {
+    await apiFetch(`/api/v1/iam/api-keys/${item.id}/revoke`, { method: 'POST' })
+    ElMessage.success('API Key 已吊销')
+    await loadAll()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '吊销 API Key 失败')
   }
 }
 
@@ -311,21 +327,16 @@ onMounted(loadAll)
 
 <template>
   <div class="space-y-4" v-loading="loading">
-    <!-- Top Header -->
-    <div class="sp-card px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+    <header class="sp-page-header">
       <div>
-        <h2 class="text-base font-semibold text-[var(--sp-ink)] m-0">系统治理与安全审计</h2>
-        <p class="text-xs text-[var(--sp-ink-muted)] mt-1 mb-0">
-          集中管理租户模型成本账本、网络出口策略、项目级只读 API Keys 及防篡改审计事件日志。
-        </p>
+        <h2>系统治理与安全审计</h2>
+        <p>查看模型开支，管理出口策略和只读密钥，追踪审计事件。</p>
       </div>
-      <div class="flex items-center gap-2">
-        <el-button plain @click="loadAll">刷新数据</el-button>
-      </div>
-    </div>
+      <el-button plain @click="loadAll">刷新数据</el-button>
+    </header>
 
     <!-- Clean Segmented Tab Bar -->
-    <div class="inline-flex p-1 rounded-xl bg-white border border-[var(--sp-border)] text-xs font-medium shadow-xs">
+    <div class="sp-segmented">
       <button
         v-for="tab in [
           { key: 'budget', label: '预算与模型账本' },
@@ -335,12 +346,7 @@ onMounted(loadAll)
         ]"
         :key="tab.key"
         type="button"
-        class="px-3.5 py-1.5 rounded-lg border-0 cursor-pointer transition-colors"
-        :class="
-          activeTab === tab.key
-            ? 'bg-[var(--sp-brand)] text-white'
-            : 'bg-transparent text-[var(--sp-ink-muted)] hover:text-[var(--sp-ink)]'
-        "
+        :aria-pressed="activeTab === tab.key"
         @click="activeTab = tab.key as typeof activeTab"
       >
         {{ tab.label }}
@@ -350,14 +356,14 @@ onMounted(loadAll)
     <!-- Tab 1: Budget & LLM Usage Ledger -->
     <div v-if="activeTab === 'budget'" class="space-y-4">
       <div v-if="budget" class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div class="sp-card p-4 space-y-2.5">
+        <div class="sp-kpi space-y-2.5">
           <div class="flex items-center justify-between text-xs text-[var(--sp-ink-muted)]">
             <span>当月金额预算（{{ budget.billing_period }}）</span>
             <span class="sp-pill" :class="budget.overage_frozen ? 'sp-pill-danger' : 'sp-pill-success'">
               {{ budget.overage_frozen ? '已超额冻结' : '正常放行' }}
             </span>
           </div>
-          <div class="text-xl font-bold text-[var(--sp-ink)] tabular-nums">
+          <div class="sp-kpi-value">
             ${{ budget.settled_usd }}
             <span class="text-xs font-normal text-[var(--sp-ink-subtle)]">/ ${{ budget.cap_usd }}</span>
           </div>
@@ -367,9 +373,9 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <div class="sp-card p-4 space-y-2.5">
+        <div class="sp-kpi space-y-2.5">
           <div class="text-xs text-[var(--sp-ink-muted)]">当月 Token 配额</div>
-          <div class="text-xl font-bold text-[var(--sp-ink)] tabular-nums">
+          <div class="sp-kpi-value">
             {{ budget.settled_tokens.toLocaleString() }}
             <span class="text-xs font-normal text-[var(--sp-ink-subtle)]">
               / {{ budget.cap_tokens.toLocaleString() }}
@@ -381,12 +387,12 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <div class="sp-card p-4 flex flex-col justify-between">
+        <div class="sp-kpi flex flex-col justify-between">
           <div>
             <div class="text-xs text-[var(--sp-ink-muted)]">待核销未知预占（Unknown）</div>
             <div
-              class="text-2xl font-bold tabular-nums mt-1"
-              :class="(budget.unknown_count || 0) > 0 ? 'text-amber-600' : 'text-[var(--sp-ink)]'"
+              class="sp-kpi-value mt-1"
+              :class="{ 'sp-kpi-value-warning': (budget.unknown_count || 0) > 0 }"
             >
               {{ budget.unknown_count || 0 }}
             </div>
@@ -507,6 +513,7 @@ onMounted(loadAll)
               <el-option value="openai_compatible" label="openai_compatible" />
               <el-option value="google" label="google" />
               <el-option value="openai" label="openai" />
+              <el-option value="anthropic" label="anthropic" />
             </el-select>
           </el-form-item>
           <el-form-item label="默认模型版本">
@@ -518,7 +525,10 @@ onMounted(loadAll)
           </el-form-item>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[var(--sp-border)]">
+        <div
+          v-if="egressForm.default_provider === 'openai_compatible'"
+          class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[var(--sp-border)]"
+        >
           <el-form-item label="OpenAI-Compatible Base URL">
             <el-input
               v-model="egressForm.compat_base_url"
@@ -535,6 +545,57 @@ onMounted(loadAll)
               show-password
               :disabled="!isAdmin"
               placeholder="输入新 Key 将使用 AES-256-GCM 加密入库"
+            />
+          </el-form-item>
+        </div>
+
+        <div
+          v-else-if="egressForm.default_provider === 'openai'"
+          class="pt-2 border-t border-[var(--sp-border)]"
+        >
+          <el-form-item
+            :label="`OpenAI API Key（${egress?.configured_endpoints?.openai?.has_api_key ? '已加密存储，留空保持不变' : '未配置'}）`"
+          >
+            <el-input
+              v-model="egressForm.openai_api_key"
+              type="password"
+              show-password
+              :disabled="!isAdmin"
+              placeholder="输入 OpenAI API Key（AES-256-GCM 加密入库）"
+            />
+          </el-form-item>
+        </div>
+
+        <div
+          v-else-if="egressForm.default_provider === 'google'"
+          class="pt-2 border-t border-[var(--sp-border)]"
+        >
+          <el-form-item
+            :label="`Google Gemini API Key（${egress?.configured_endpoints?.google?.has_api_key ? '已加密存储，留空保持不变' : '未配置'}）`"
+          >
+            <el-input
+              v-model="egressForm.google_api_key"
+              type="password"
+              show-password
+              :disabled="!isAdmin"
+              placeholder="输入 Google GenAI API Key（AES-256-GCM 加密入库）"
+            />
+          </el-form-item>
+        </div>
+
+        <div
+          v-else-if="egressForm.default_provider === 'anthropic'"
+          class="pt-2 border-t border-[var(--sp-border)]"
+        >
+          <el-form-item
+            :label="`Anthropic API Key（${egress?.configured_endpoints?.anthropic?.has_api_key ? '已加密存储，留空保持不变' : '未配置'}）`"
+          >
+            <el-input
+              v-model="egressForm.anthropic_api_key"
+              type="password"
+              show-password
+              :disabled="!isAdmin"
+              placeholder="输入 Anthropic API Key（AES-256-GCM 加密入库）"
             />
           </el-form-item>
         </div>

@@ -12,6 +12,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   apiFetch,
+  subscribeRunStream,
   type ApprovalDetailResponse,
   type ApprovalQueueItem,
 } from '../api/client'
@@ -53,7 +54,17 @@ const comment = ref('')
 const confirmDialogOpen = ref(false)
 const pendingDecision = ref<'approve' | 'reject' | null>(null)
 const submitting = ref(false)
-const decisionBanner = ref<{ kind: 'recorded' | 'issued'; text: string } | null>(null)
+const decisionBanner = ref<{ kind: 'recorded' | 'issued'; text: string; projectId?: string; runId?: string } | null>(null)
+let issuanceStreamCtrl: AbortController | null = null
+
+function stopIssuanceStream() {
+  if (issuanceStreamCtrl) {
+    issuanceStreamCtrl.abort()
+    issuanceStreamCtrl = null
+  }
+}
+
+onBeforeUnmount(stopIssuanceStream)
 
 // OCR Visual Review Confirmation Modal
 const ocrDialogOpen = ref(false)
@@ -223,21 +234,50 @@ async function submitConfirmedDecision() {
     ElMessage.success(action === 'approve' ? '决策已记录，正在签发报告' : '已驳回并排期重评')
     await loadQueue(detail.value.approval_id)
 
-    // Brief status check to distinguish "decision recorded" vs "report issued"
+    // Subscribe to durable Run SSE stream until formal report issuance completes
     if (action === 'approve') {
-      setTimeout(async () => {
+      stopIssuanceStream()
+      const targetProjectId = detail.value.project_id
+      const checkIssued = async () => {
         try {
           const run = await apiFetch<{ status: string; report_ids?: string[] }>(`/api/v1/runs/${targetRunId}`)
           if (run.status === 'completed' && run.report_ids && run.report_ids.length > 0) {
             decisionBanner.value = {
               kind: 'issued',
               text: `正式审计报告已签发归档（报告 ID：${run.report_ids[0].slice(0, 8)}…）。`,
+              projectId: targetProjectId,
+              runId: targetRunId,
             }
+            stopIssuanceStream()
+            return true
           }
         } catch {
-          // Non-fatal background check
+          // Non-fatal check
         }
-      }, 2200)
+        return false
+      }
+      if (!(await checkIssued())) {
+        issuanceStreamCtrl = subscribeRunStream(
+          targetRunId,
+          (ev) => {
+            if (ev.event === 'run_completed') {
+              void checkIssued()
+            } else if (ev.event === 'run_failed' || ev.status === 'failed') {
+              decisionBanner.value = {
+                kind: 'recorded',
+                text: '报告签发任务执行异常，请前往「审计任务」页面查看详情。',
+                projectId: targetProjectId,
+                runId: targetRunId,
+              }
+              stopIssuanceStream()
+            }
+          },
+          () => {
+            void checkIssued()
+          },
+          ['run_completed', 'run_failed', 'failed', 'cancelled'],
+        )
+      }
     }
   } catch (err) {
     // Preserve reviewer comment on error so nothing is lost
@@ -342,16 +382,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex flex-col h-[calc(100vh-56px)] bg-[var(--sp-bg)]">
-    <!-- Top Contextual Approval Bar -->
-    <div
-      class="h-13 shrink-0 px-4 bg-white border-b border-[var(--sp-border)] flex items-center justify-between gap-3"
-    >
-      <div class="flex items-center gap-2.5 min-w-0">
+  <div class="sp-split-page">
+    <header class="sp-context-bar sp-actions justify-between">
+      <div>
+        <h1 class="text-sm font-semibold m-0">双屏审批中心</h1>
+        <p class="text-xs text-[var(--sp-ink-muted)] m-0">并排核对检查项与引证，签批审查结果。</p>
+      </div>
+      <div class="sp-actions">
         <el-select
           v-model="selectedApprovalId"
           placeholder="选择待审审计包"
-          style="width: 360px"
+          class="sp-context-select sp-context-select-wide"
           @change="(id: string) => loadDetail(id)"
         >
           <el-option
@@ -364,7 +405,7 @@ onBeforeUnmount(() => {
         <el-button size="small" plain :loading="loadingQueue" @click="loadQueue()">刷新</el-button>
       </div>
 
-      <div v-if="detail" class="flex items-center gap-2 shrink-0">
+      <div v-if="detail" class="sp-actions">
         <span
           class="hidden md:inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] text-[var(--sp-ink-muted)] sp-mono"
           :title="detail.content_digest_hex"
@@ -375,12 +416,12 @@ onBeforeUnmount(() => {
           {{ statusLabel(detail.status) }}
         </span>
       </div>
-    </div>
+    </header>
 
     <!-- Decision Status Feedback Strip -->
     <div
       v-if="decisionBanner"
-      class="px-5 py-2 text-xs font-medium border-b flex items-center justify-between shrink-0"
+      class="px-5 py-2 text-xs font-medium border-b sp-actions justify-between shrink-0"
       :class="
         decisionBanner.kind === 'issued'
           ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -487,7 +528,7 @@ onBeforeUnmount(() => {
               <!-- SoD Block Callout -->
               <div
                 v-if="!detail.can_current_user_approve && detail.status === 'pending'"
-                class="px-3 py-2 rounded-lg bg-[var(--sp-danger-bg)] border border-[var(--sp-danger-border)] text-[var(--sp-danger)] text-xs leading-relaxed"
+                class="sp-notice sp-notice-danger leading-relaxed"
               >
                 <strong>职责分离（SoD）阻断：</strong>{{ detail.sod_block_reason }}。请切换独立复核员账号登录完成审批签发。
               </div>
@@ -495,7 +536,7 @@ onBeforeUnmount(() => {
               <!-- Cross-Document Consistency Conflict Banner -->
               <div
                 v-if="detail.consistency_warnings && detail.consistency_warnings.length > 0"
-                class="px-3 py-2.5 rounded-lg bg-[var(--sp-warning-bg)] border border-[var(--sp-warning-border)] text-[var(--sp-warning)] text-xs space-y-1"
+                class="sp-notice sp-notice-warning space-y-1"
               >
                 <div class="font-semibold flex items-center gap-1.5">
                   <span>跨文档一致性冲突告警（{{ detail.consistency_warnings.length }}）</span>

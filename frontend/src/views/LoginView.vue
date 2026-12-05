@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { Connection, DocumentChecked, Lock } from '@element-plus/icons-vue'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import BrandMark from '../components/BrandMark.vue'
 import { useAuthStore } from '../stores/auth'
 
 const { t } = useI18n()
@@ -14,26 +16,9 @@ const loading = ref(false)
 const errorMessage = ref('')
 
 const pillars = [
-  {
-    title: '多租户数据隔离',
-    desc: '企业数据独立隔离存储，按项目与岗位角色精细管控访问权限',
-    tone: 'text-blue-300',
-  },
-  {
-    title: '证照与文档智能解析',
-    desc: '支持 PDF 扫描件、Word 与 Excel 自动提取并建立结构化索引',
-    tone: 'text-emerald-300',
-  },
-  {
-    title: '证据原文一键定位',
-    desc: '点击任意审计结论即可在右侧原件中精准高亮对应段落与页码',
-    tone: 'text-sky-300',
-  },
-  {
-    title: '独立复核与不可变签批',
-    desc: '发起人与审批人职责分离，完整留存人工复核、覆写与签发记录',
-    tone: 'text-amber-300',
-  },
+  { key: 'isolation', icon: Lock },
+  { key: 'citations', icon: DocumentChecked },
+  { key: 'egress', icon: Connection },
 ]
 
 async function onSubmit() {
@@ -51,96 +36,40 @@ async function onSubmit() {
 </script>
 
 <template>
-  <div class="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-[var(--sp-canvas)]">
-    <!-- Left Enterprise Trust Panel -->
-    <div
-      class="hidden lg:flex lg:col-span-6 bg-[#101A2E] text-slate-100 p-12 flex-col justify-between relative overflow-hidden"
-    >
-      <div
-        class="absolute inset-0 pointer-events-none bg-[radial-gradient(circle_at_20%_18%,rgba(36,84,214,0.34),transparent_55%),radial-gradient(circle_at_85%_82%,rgba(8,122,93,0.2),transparent_48%)]"
-      ></div>
-
-      <div class="relative z-10 flex items-center gap-3">
-        <div
-          class="w-9 h-9 rounded-xl bg-[var(--sp-brand)] flex items-center justify-center shadow-sm"
-        >
-          <svg
-            class="w-5 h-5 text-white"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.2"
-          >
-            <path d="M12 2L4 6v6c0 5.5 3.4 9.7 8 11 4.6-1.3 8-5.5 8-11V6l-8-4z" />
-            <path d="M9 12l2 2 4-4" />
-          </svg>
-        </div>
-        <div>
-          <div class="text-base font-semibold tracking-tight text-white">
-            {{ auth.runtimeConfig.brand_name }}
-          </div>
-          <div class="text-[11px] text-slate-400">企业供应商合规审计工作台</div>
-        </div>
+  <main class="sp-login">
+    <aside class="sp-login-trust">
+      <div class="sp-login-brand">
+        <BrandMark />
+        <span>{{ auth.runtimeConfig.brand_name }}</span>
       </div>
 
-      <div class="relative z-10 max-w-lg space-y-6">
-        <h2 class="text-[28px] font-bold leading-[1.3] tracking-tight text-white m-0">
-          可验证、可追溯的企业多场景文档合规审查平台
-        </h2>
-        <p class="text-sm text-slate-300 leading-relaxed m-0">
-          覆盖供应商资质准入、采购合同法务风控、招投标防废标与 EHS 安全审查。每一条 AI 结论均锚定原始文件版本与页码坐标，结合独立复核与全链路留痕，让合规审核既快又经得起复查。
-        </p>
-
-        <div class="grid grid-cols-2 gap-3 pt-1">
-          <div
-            v-for="item in pillars"
-            :key="item.title"
-            class="p-4 rounded-xl bg-white/[0.04] border border-white/[0.09] backdrop-blur-xs"
-          >
-            <div class="text-[13px] font-semibold" :class="item.tone">{{ item.title }}</div>
-            <div class="text-xs text-slate-300/85 mt-1.5 leading-relaxed">{{ item.desc }}</div>
-          </div>
-        </div>
+      <div class="sp-login-overview">
+        <h2>{{ t('login.trustHeading') }}</h2>
+        <p>{{ t('login.trustDescription') }}</p>
+        <ul>
+          <li v-for="pillar in pillars" :key="pillar.key">
+            <span class="sp-login-trust-icon" aria-hidden="true">
+              <el-icon :size="18"><component :is="pillar.icon" /></el-icon>
+            </span>
+            <div>
+              <h3>{{ t(`login.pillars.${pillar.key}.title`) }}</h3>
+              <p>{{ t(`login.pillars.${pillar.key}.description`) }}</p>
+            </div>
+          </li>
+        </ul>
       </div>
+    </aside>
 
-      <div class="relative z-10 flex items-center justify-between text-xs text-slate-400/80">
-        <span>SupplierPilot AI · 供应商合规与证据审计系统</span>
-        <span>支持云端及企业私有化部署</span>
-      </div>
-    </div>
-
-    <!-- Right Sign-In Form -->
-    <div class="lg:col-span-6 flex items-center justify-center p-6 sm:p-12">
+    <section class="sp-login-form" aria-labelledby="login-heading">
       <div class="w-full max-w-[420px]">
-        <!-- Mobile Brand Header -->
-        <div class="flex lg:hidden items-center gap-2.5 mb-6 justify-center">
-          <div
-            class="w-8 h-8 rounded-lg bg-[var(--sp-brand)] flex items-center justify-center shadow-xs"
-          >
-            <svg
-              class="w-4 h-4 text-white"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-            >
-              <path d="M12 2L4 6v6c0 5.5 3.4 9.7 8 11 4.6-1.3 8-5.5 8-11V6l-8-4z" />
-              <path d="M9 12l2 2 4-4" />
-            </svg>
-          </div>
-          <span class="text-base font-semibold text-[var(--sp-ink)]">
-            {{ auth.runtimeConfig.brand_name }}
-          </span>
+        <div class="sp-login-brand sp-login-mobile-brand">
+          <BrandMark />
+          <span>{{ auth.runtimeConfig.brand_name }}</span>
         </div>
-
-        <div class="sp-card p-8 shadow-sm">
+        <div class="sp-card sp-login-card">
           <div class="mb-6">
-            <h1 class="text-xl font-bold text-[var(--sp-ink)] m-0 tracking-tight">
-              {{ t('login.heading') }}
-            </h1>
-            <p class="text-[13px] text-[var(--sp-ink-muted)] mt-1.5 mb-0">
-              {{ t('login.subheading') }}
-            </p>
+            <h1 id="login-heading">{{ t('login.heading') }}</h1>
+            <p>{{ t('login.subheading') }}</p>
           </div>
 
           <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon class="mb-4" />
@@ -162,7 +91,7 @@ async function onSubmit() {
                 type="password"
                 show-password
                 autocomplete="current-password"
-                placeholder="请输入登录密码"
+                :placeholder="t('login.passwordPlaceholder')"
               />
             </el-form-item>
             <el-button
@@ -178,6 +107,124 @@ async function onSubmit() {
           </el-form>
         </div>
       </div>
-    </div>
-  </div>
+    </section>
+  </main>
 </template>
+
+<style scoped>
+.sp-login {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+.sp-login-trust {
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  padding: clamp(32px, 4vw, 64px);
+  background: radial-gradient(ellipse at 5% 0%, #1d3d72, transparent 66%), #101b32;
+  color: #f8fafc;
+}
+
+.sp-login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.sp-login-overview {
+  width: min(100%, 490px);
+  margin-block: auto;
+}
+
+.sp-login-overview h2 {
+  margin: 0;
+  font-size: clamp(30px, 3.25vw, 48px);
+  font-weight: 680;
+  letter-spacing: -0.04em;
+  line-height: 1.18;
+  text-wrap: balance;
+}
+
+.sp-login-overview p {
+  margin: 8px 0 0;
+  color: #cbd5e1;
+}
+
+.sp-login-overview ul {
+  margin: 30px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sp-login-overview li {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 15px 0;
+  border-top: 1px solid rgb(203 213 225 / 0.2);
+}
+
+.sp-login-overview li h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.sp-login-overview li p {
+  margin-top: 2px;
+  font-size: 13px;
+}
+
+.sp-login-trust-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: rgb(147 197 253 / 0.13);
+  color: #bfdbfe;
+}
+
+.sp-login-form {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: clamp(18px, 4vw, 60px);
+}
+
+.sp-login-card {
+  padding: clamp(22px, 4vw, 36px);
+  box-shadow: var(--sp-shadow-raised);
+}
+
+.sp-login-card h1 {
+  margin: 0;
+  font-size: clamp(22px, 2vw, 27px);
+  font-weight: 680;
+  letter-spacing: -0.03em;
+  line-height: 1.25;
+}
+
+.sp-login-card p {
+  margin: 6px 0 0;
+  color: var(--sp-ink-muted);
+  font-size: 13px;
+}
+
+.sp-login-mobile-brand { display: none; }
+
+@media (max-width: 800px) {
+  .sp-login { grid-template-columns: minmax(0, 1fr); }
+  .sp-login-trust { display: none; }
+  .sp-login-mobile-brand {
+    display: flex;
+    margin-bottom: 20px;
+  }
+}
+</style>

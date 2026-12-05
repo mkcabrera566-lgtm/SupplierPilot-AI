@@ -1,18 +1,28 @@
-"""Grounded Evidence Q&A over 3-track hybrid search with clickable PDF coordinate citations."""
+"""Grounded Evidence Retrieval Summary over 3-track hybrid search with clickable PDF citations."""
 
 from __future__ import annotations
 
-import re
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.core.evidence_extract import (
+    ExtractedDateFact,
+    detect_date_role_conflicts,
+    extract_date_facts,
+    extract_identifiers,
+    extract_risk_signals,
+)
 from app.modules.rag.schemas import HybridSearchRequest, SearchHitItem
 from app.modules.rag.search_service import hybrid_search_project
 
-_DATE_RE = re.compile(r"\b(?:19|20)\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?\b")
-_ID_RE = re.compile(r"\b(?:ISO|IATF|CERT|NO|GB|IEC|Contract|HT)[-\s]?\d[\w.-]{2,20}\b", re.IGNORECASE)
-_RISK_WORDS = ("过期", "失效", "处罚", "违约", "超标", "不符合", "冲突", "expired", "revoked", "failed", "non-compliant")
+_ROLE_CN = {
+    "expiry_date": "到期/有效期日",
+    "issued_date": "签发日",
+    "effective_date": "生效日",
+    "other_date": "相关日期",
+}
 
 
 class AskEvidenceRequest(BaseModel):
@@ -36,9 +46,12 @@ class AskCitationItem(BaseModel):
 class AskEvidenceResponse(BaseModel):
     question: str
     answer: str
+    answer_mode: Literal["extractive_summary", "abstained"] = "extractive_summary"
     key_dates: list[str] = Field(default_factory=list)
     key_identifiers: list[str] = Field(default_factory=list)
     risk_signals: list[str] = Field(default_factory=list)
+    conflict_alerts: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     retrieval_status: str
     citations: list[AskCitationItem] = Field(default_factory=list)
 
@@ -76,15 +89,24 @@ async def ask_project_evidence(
     )
 
     hits: list[SearchHitItem] = list(search_resp.hits or [])
+    warnings = list(search_resp.warnings or [])
     if not hits:
+        reason = (
+            "当前项目存在未完成解析或解析失败的文档，暂无法确认结论。"
+            if search_resp.retrieval_status != "complete"
+            else "在当前项目已授权文档中未检索到与该问题直接相关的原文证据，建议换用更精确的证书编号或条款关键词。"
+        )
         return AskEvidenceResponse(
             question=payload.question,
-            answer="在当前项目已授权文档中未检索到与该问题直接相关的原文证据，建议确认文件已完成解析或换用更精确的证书编号/条款关键词。",
+            answer=reason,
+            answer_mode="abstained",
+            warnings=warnings,
             retrieval_status=search_resp.retrieval_status,
             citations=[],
         )
 
     citations: list[AskCitationItem] = []
+    all_date_facts: list[ExtractedDateFact] = []
     dates_seen: list[str] = []
     ids_seen: list[str] = []
     risks_seen: list[str] = []
@@ -95,18 +117,19 @@ async def ask_project_evidence(
         excerpt = txt[:240] + ("…" if len(txt) > 240 else "")
         page_no = _extract_page(hit.provenance)
 
-        for d in _DATE_RE.findall(txt):
-            if d not in dates_seen:
-                dates_seen.append(d)
-        for ident in _ID_RE.findall(txt):
-            norm = ident.strip().upper()
-            if norm not in ids_seen:
-                ids_seen.append(norm)
-        low_txt = txt.lower()
-        for rw in _RISK_WORDS:
-            if rw in low_txt and rw not in risks_seen:
+        for df in extract_date_facts(txt):
+            all_date_facts.append(df)
+            label = f"{_ROLE_CN.get(df.role, '日期')} {df.normalized}"
+            if label not in dates_seen:
+                dates_seen.append(label)
+        for ident in extract_identifiers(txt):
+            if ident not in ids_seen:
+                ids_seen.append(ident)
+        for rw in extract_risk_signals(txt):
+            if rw not in risks_seen:
                 risks_seen.append(rw)
 
+        source_type = str((hit.provenance or {}).get("source_type") or hit.node_type or "native_text")
         citations.append(
             AskCitationItem(
                 index=idx,
@@ -115,32 +138,36 @@ async def ask_project_evidence(
                 document_version_id=hit.document_version_id,
                 original_filename=hit.original_filename,
                 page_no=page_no,
-                source_type=hit.source_type,
+                source_type=source_type,
                 excerpt=excerpt,
                 provenance=dict(hit.provenance or {}),
-                score=float(hit.score),
+                score=float(hit.rrf_score),
             )
         )
         loc = f"第 {page_no} 页" if page_no else "正文"
         summary_lines.append(f"[{idx}]《{hit.original_filename}》（{loc}）：{excerpt}")
 
-    header_parts = [f"共定位到 {len(citations)} 处高度相关原文证据"]
-    if len(dates_seen) >= 2:
-        header_parts.append(f"涉及多个关键日期（{'、'.join(dates_seen[:4])}），请注意核对是否存在跨文档有效期冲突")
-    elif len(dates_seen) == 1:
-        header_parts.append(f"关键日期：{dates_seen[0]}")
+    conflict_alerts = detect_date_role_conflicts(all_date_facts)
+    header_parts = [f"证据检索摘要：在已授权文档中定位到 {len(citations)} 处相关原文片段"]
+    if dates_seen:
+        header_parts.append(f"提取关键日期：{'、'.join(dates_seen[:4])}")
     if ids_seen:
         header_parts.append(f"关联编号：{'、'.join(ids_seen[:4])}")
     if risks_seen:
-        header_parts.append(f"检测到潜在风险信号词：{'、'.join(risks_seen[:4])}")
+        header_parts.append(f"命中风险词：{'、'.join(risks_seen[:4])}")
+    if conflict_alerts:
+        header_parts.extend(conflict_alerts)
 
     answer = "；".join(header_parts) + "。\n\n" + "\n".join(summary_lines)
     return AskEvidenceResponse(
         question=payload.question,
         answer=answer,
+        answer_mode="extractive_summary",
         key_dates=dates_seen[:6],
         key_identifiers=ids_seen[:6],
         risk_signals=risks_seen[:6],
+        conflict_alerts=conflict_alerts,
+        warnings=warnings,
         retrieval_status=search_resp.retrieval_status,
         citations=citations,
     )

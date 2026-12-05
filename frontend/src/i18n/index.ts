@@ -35,6 +35,14 @@ const messages = {
     },
     login: {
       heading: '登录审计工作台',
+      trustHeading: '以原文证据支撑合规决策',
+      trustDescription: '在同一工作台审查供应商资质、采购合同、招投标文件和 EHS 资料。',
+      passwordPlaceholder: '请输入登录密码',
+      pillars: {
+        isolation: { title: 'PG16 行级数据隔离', description: '按租户、项目和角色控制审查数据的访问。' },
+        citations: { title: '可核验的原文引证', description: '从审查结论定位到对应的文档版本、页码和段落。' },
+        egress: { title: '私有部署与模型出口策略', description: '支持企业私有化部署，可由租户配置模型路由和出口策略。' },
+      },
       subheading: '使用企业账号验证身份并进入所属租户空间',
       email: '企业邮箱',
       password: '密码',
@@ -43,6 +51,7 @@ const messages = {
     },
     workbench: {
       title: '证据检索与原文定位',
+      contextSubtitle: '检索项目文档并定位原文引证。',
       selectProject: '选择审计项目',
       searchPlaceholder: '输入标准号（如 ISO 9001:2015）、证书编号、日期或条款关键词...',
       searchBtn: '检索证据',
@@ -98,6 +107,14 @@ const messages = {
     },
     login: {
       heading: 'Sign in to SupplierPilot',
+      trustHeading: 'Compliance decisions grounded in evidence',
+      trustDescription: 'Review supplier qualifications, contracts, bids, and EHS records in one workspace.',
+      passwordPlaceholder: 'Enter your password',
+      pillars: {
+        isolation: { title: 'PostgreSQL 16 row-level security', description: 'Access to audit data is scoped by tenant, project, and role.' },
+        citations: { title: 'Verifiable citations', description: 'Trace audit findings to the source version, page, and passage.' },
+        egress: { title: 'Private deployment and model egress', description: 'Deploy privately and configure tenant-level model routing and egress policies.' },
+      },
       subheading: 'Authenticate with your enterprise workspace credentials',
       email: 'Work Email',
       password: 'Password',
@@ -106,6 +123,7 @@ const messages = {
     },
     workbench: {
       title: 'Evidence Search & Document Locator',
+      contextSubtitle: 'Search project documents and trace citations to the source.',
       selectProject: 'Select Audit Project',
       searchPlaceholder: 'Search ISO standard, certificate ID, date, or clause...',
       searchBtn: 'Search',

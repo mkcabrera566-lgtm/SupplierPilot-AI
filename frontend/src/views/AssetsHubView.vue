@@ -20,7 +20,12 @@ function syncFromRoute() {
 
 function switchTab(tab: HubTab) {
   activeTab.value = tab
-  void router.replace({ path: '/assets', query: { tab } })
+  const nextQuery: Record<string, string> = { tab }
+  if (tab === 'projects') {
+    if (typeof route.query.projectId === 'string') nextQuery.projectId = route.query.projectId
+    if (typeof route.query.capaId === 'string') nextQuery.capaId = route.query.capaId
+  }
+  void router.replace({ path: '/assets', query: nextQuery })
 }
 
 syncFromRoute()
@@ -29,9 +34,12 @@ watch(() => route.query.tab, syncFromRoute)
 
 <template>
   <div class="space-y-4">
-    <!-- Clean Segmented Hub Switcher -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="inline-flex p-1 rounded-xl bg-white border border-[var(--sp-border)] text-xs font-medium shadow-xs">
+    <header class="sp-page-header">
+      <div>
+        <h1>项目与档案</h1>
+        <p>集中查看审查项目、证据文档与合作方档案。</p>
+      </div>
+      <div class="sp-segmented">
         <button
           v-for="tab in [
             { key: 'projects', label: '审查项目与 CAPA 整改' },
@@ -40,18 +48,13 @@ watch(() => route.query.tab, syncFromRoute)
           ]"
           :key="tab.key"
           type="button"
-          class="px-3.5 py-1.5 rounded-lg border-0 cursor-pointer transition-colors"
-          :class="
-            activeTab === tab.key
-              ? 'bg-[var(--sp-brand)] text-white'
-              : 'bg-transparent text-[var(--sp-ink-muted)] hover:text-[var(--sp-ink)]'
-          "
+          :aria-pressed="activeTab === tab.key"
           @click="switchTab(tab.key as HubTab)"
         >
           {{ tab.label }}
         </button>
       </div>
-    </div>
+    </header>
 
     <ProjectsView v-if="activeTab === 'projects'" />
     <DocumentsView v-else-if="activeTab === 'documents'" />

@@ -958,8 +958,40 @@ async def mark_attempt_unknown_by_id(
     attempt_id: UUID,
     reason: str,
 ) -> str | None:
-    """Reconcile a crashed/dispatched attempt to retained 'unknown' by ID (Finding #7)."""
+    """Reconcile a crashed/dispatched attempt to retained 'unknown' by ID (fixed lock order)."""
     async with tenant_transaction(app_session_factory, tenant_id) as session:
+        meta = (
+            await session.execute(
+                text(
+                    """
+                    SELECT billing_period, run_id, status
+                    FROM llm_budget_reservations
+                    WHERE tenant_id = :tid AND attempt_id = :aid
+                    """
+                ),
+                {"tid": tenant_id, "aid": attempt_id},
+            )
+        ).mappings().one_or_none()
+        if meta is None or meta["status"] != "reserved":
+            return None
+
+        # Fixed lock order: tenant_budgets -> optional audit_runs -> llm_budget_reservations
+        await session.execute(
+            text(
+                """
+                SELECT 1 FROM tenant_budgets
+                WHERE tenant_id = :tid AND billing_period = :period
+                FOR UPDATE
+                """
+            ),
+            {"tid": tenant_id, "period": meta["billing_period"]},
+        )
+        if meta["run_id"] is not None:
+            await session.execute(
+                text("SELECT 1 FROM audit_runs WHERE tenant_id = :tid AND id = :rid FOR UPDATE"),
+                {"tid": tenant_id, "rid": meta["run_id"]},
+            )
+
         res_row = (
             await session.execute(
                 text(
@@ -1118,86 +1150,110 @@ async def update_tenant_budget_cap(
     request_id: str | None = None,
 ) -> dict:
     """Update monthly budget caps; preserves commitments & freezes immediately if lowered below settled+reserved."""
-    period = billing_period or current_billing_period()
     async with tenant_transaction(app_session_factory, tenant_id) as session:
+        return await update_tenant_budget_cap_in_tx(
+            session,
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            cap_usd=cap_usd,
+            cap_tokens=cap_tokens,
+            billing_period=billing_period,
+            unfreeze_if_under_cap=unfreeze_if_under_cap,
+            request_id=request_id,
+        )
+
+
+async def update_tenant_budget_cap_in_tx(
+    session,
+    *,
+    tenant_id: UUID,
+    actor_user_id: UUID,
+    cap_usd: Decimal,
+    cap_tokens: int,
+    billing_period: str | None = None,
+    unfreeze_if_under_cap: bool = True,
+    request_id: str | None = None,
+) -> dict:
+    """Update budget caps and record the change in the caller's transaction."""
+    period = billing_period or current_billing_period()
+    await session.execute(
+        text(
+            """
+            INSERT INTO tenant_budgets (tenant_id, billing_period, cap_usd, cap_tokens)
+            VALUES (:tid, :period, :cusd, :ctok)
+            ON CONFLICT (tenant_id, billing_period) DO NOTHING
+            """
+        ),
+        {"tid": tenant_id, "period": period, "cusd": cap_usd, "ctok": cap_tokens},
+    )
+    row = (
         await session.execute(
             text(
                 """
-                INSERT INTO tenant_budgets (tenant_id, billing_period, cap_usd, cap_tokens)
-                VALUES (:tid, :period, :cusd, :ctok)
-                ON CONFLICT (tenant_id, billing_period) DO NOTHING
+                SELECT settled_usd, reserved_usd, settled_tokens, reserved_tokens, overage_frozen
+                FROM tenant_budgets
+                WHERE tenant_id = :tid AND billing_period = :period
+                FOR UPDATE
                 """
             ),
-            {"tid": tenant_id, "period": period, "cusd": cap_usd, "ctok": cap_tokens},
+            {"tid": tenant_id, "period": period},
         )
-        row = (
-            await session.execute(
-                text(
-                    """
-                    SELECT settled_usd, reserved_usd, settled_tokens, reserved_tokens, overage_frozen
-                    FROM tenant_budgets
-                    WHERE tenant_id = :tid AND billing_period = :period
-                    FOR UPDATE
-                    """
-                ),
-                {"tid": tenant_id, "period": period},
-            )
-        ).mappings().one()
+    ).mappings().one()
 
-        exceeded = (
-            Decimal(row["settled_usd"]) + Decimal(row["reserved_usd"]) > cap_usd
-            or int(row["settled_tokens"]) + int(row["reserved_tokens"]) > cap_tokens
-        )
-        new_frozen = True if exceeded else (False if unfreeze_if_under_cap else bool(row["overage_frozen"]))
-        updated = (
-            await session.execute(
-                text(
-                    """
-                    UPDATE tenant_budgets
-                    SET cap_usd = :cusd,
-                        cap_tokens = :ctok,
-                        overage_frozen = :frozen,
-                        updated_at = clock_timestamp()
-                    WHERE tenant_id = :tid AND billing_period = :period
-                    RETURNING billing_period, cap_usd, cap_tokens, settled_usd, reserved_usd,
-                              settled_tokens, reserved_tokens, overage_frozen, updated_at
-                    """
-                ),
-                {
-                    "tid": tenant_id,
-                    "period": period,
-                    "cusd": cap_usd,
-                    "ctok": cap_tokens,
-                    "frozen": new_frozen,
-                },
-            )
-        ).mappings().one()
+    exceeded = (
+        Decimal(row["settled_usd"]) + Decimal(row["reserved_usd"]) > cap_usd
+        or int(row["settled_tokens"]) + int(row["reserved_tokens"]) > cap_tokens
+    )
+    new_frozen = True if exceeded else (False if unfreeze_if_under_cap else bool(row["overage_frozen"]))
+    updated = (
         await session.execute(
             text(
                 """
-                INSERT INTO audit_events (
-                    occurred_at, id, tenant_id, actor_type, actor_id,
-                    action, target_type, target_id, request_id, payload_json
-                )
-                VALUES (
-                    now(), :id, :tid, 'user', :actor,
-                    'governance.budget_updated', 'tenant_budget', NULL, :req_id, CAST(:payload AS jsonb)
-                )
+                UPDATE tenant_budgets
+                SET cap_usd = :cusd,
+                    cap_tokens = :ctok,
+                    overage_frozen = :frozen,
+                    updated_at = clock_timestamp()
+                WHERE tenant_id = :tid AND billing_period = :period
+                RETURNING billing_period, cap_usd, cap_tokens, settled_usd, reserved_usd,
+                          settled_tokens, reserved_tokens, overage_frozen, updated_at
                 """
             ),
             {
-                "id": new_uuid7(),
                 "tid": tenant_id,
-                "actor": actor_user_id,
-                "req_id": request_id,
-                "payload": json.dumps(
-                    {
-                        "billing_period": period,
-                        "cap_usd": str(cap_usd),
-                        "cap_tokens": cap_tokens,
-                        "overage_frozen": new_frozen,
-                    }
-                ),
+                "period": period,
+                "cusd": cap_usd,
+                "ctok": cap_tokens,
+                "frozen": new_frozen,
             },
         )
-        return dict(updated)
+    ).mappings().one()
+    await session.execute(
+        text(
+            """
+            INSERT INTO audit_events (
+                occurred_at, id, tenant_id, actor_type, actor_id,
+                action, target_type, target_id, request_id, payload_json
+            )
+            VALUES (
+                now(), :id, :tid, 'user', :actor,
+                'governance.budget_updated', 'tenant_budget', NULL, :req_id, CAST(:payload AS jsonb)
+            )
+            """
+        ),
+        {
+            "id": new_uuid7(),
+            "tid": tenant_id,
+            "actor": actor_user_id,
+            "req_id": request_id,
+            "payload": json.dumps(
+                {
+                    "billing_period": period,
+                    "cap_usd": str(cap_usd),
+                    "cap_tokens": cap_tokens,
+                    "overage_frozen": new_frozen,
+                }
+            ),
+        },
+    )
+    return dict(updated)

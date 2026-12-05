@@ -13,13 +13,14 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import text
 
+from app.core.db.authz_guard import assert_live_authz_in_tx
 from app.core.db.tenant import tenant_transaction
 from app.core.ids import new_uuid7
 from app.core.security import encrypt_secret
 from app.modules.governance.budget_ledger import (
     current_billing_period,
     reconcile_unknown_reservation,
-    update_tenant_budget_cap,
+    update_tenant_budget_cap_in_tx,
 )
 from app.modules.governance.ports.llm import RawProviderUsage
 from app.modules.governance.schemas import (
@@ -35,7 +36,8 @@ from app.modules.iam.dependencies import CurrentPrincipal, require_roles
 
 router = APIRouter(prefix="/api/v1/governance", tags=["governance"])
 
-_REQUIRE_ADMIN = Depends(require_roles("tenant_admin"))
+_ADMIN_ROLES = ("tenant_admin",)
+_REQUIRE_ADMIN = Depends(require_roles(*_ADMIN_ROLES))
 _REQUIRE_ADMIN_OR_MGR = Depends(require_roles("tenant_admin", "audit_manager"))
 
 
@@ -105,16 +107,24 @@ async def put_budget(
     principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
 ):
     factory, _ = _deps(request)
-    updated = await update_tenant_budget_cap(
-        factory,
-        tenant_id=principal.tenant_id,
-        actor_user_id=principal.user_id,
-        cap_usd=payload.cap_usd,
-        cap_tokens=payload.cap_tokens,
-        billing_period=payload.billing_period,
-        request_id=getattr(request.state, "request_id", None),
-    )
     async with tenant_transaction(factory, principal.tenant_id) as session:
+        await assert_live_authz_in_tx(
+            session,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            expected_authz_version=principal.authz_version,
+            session_family_id=principal.session_family_id,
+            allowed_roles=_ADMIN_ROLES,
+        )
+        updated = await update_tenant_budget_cap_in_tx(
+            session,
+            tenant_id=principal.tenant_id,
+            actor_user_id=principal.user_id,
+            cap_usd=payload.cap_usd,
+            cap_tokens=payload.cap_tokens,
+            billing_period=payload.billing_period,
+            request_id=getattr(request.state, "request_id", None),
+        )
         unk = int(
             await session.scalar(
                 text(
@@ -237,7 +247,22 @@ async def put_egress_policy(
 ):
     factory, settings = _deps(request)
     master_key = settings.encryption_master_key
+    default_prov = payload.default_provider.strip()
+    default_mod = payload.default_model_version.strip()
+    if default_prov not in payload.allowed_providers:
+        raise HTTPException(
+            status_code=400,
+            detail=f"default_provider '{default_prov}' must be included in allowed_providers",
+        )
     async with tenant_transaction(factory, principal.tenant_id) as session:
+        await assert_live_authz_in_tx(
+            session,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            expected_authz_version=principal.authz_version,
+            session_family_id=principal.session_family_id,
+            allowed_roles=_ADMIN_ROLES,
+        )
         existing = (
             await session.execute(
                 text("SELECT provider_configs_json FROM tenant_egress_policies WHERE tenant_id = :tid FOR UPDATE"),
@@ -254,6 +279,37 @@ async def put_egress_policy(
                 aad = f"{principal.tenant_id}:egress_provider_key:{prov}"
                 enc = encrypt_secret(secret_key.strip(), master_key_b64=master_key, aad=aad)
                 cfgs.setdefault(prov, {})["api_key_enc_b64"] = base64.b64encode(enc).decode("ascii")
+
+        if default_prov == "openai_compatible":
+            compat_url = str((cfgs.get("openai_compatible") or {}).get("base_url") or "").strip()
+            if not compat_url:
+                raise HTTPException(
+                    status_code=400,
+                    detail="openai_compatible requires a configured base_url before saving as default_provider",
+                )
+        if default_prov in ("openai", "google", "anthropic") and payload.data_egress_policy == "private_network_only":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Public provider '{default_prov}' requires data_egress_policy='allow_configured'",
+            )
+        has_pricing = await session.scalar(
+            text(
+                """
+                SELECT 1 FROM model_pricing
+                WHERE provider = :prov
+                  AND model_version = :mver
+                  AND effective_from <= clock_timestamp()
+                  AND (effective_to IS NULL OR effective_to > clock_timestamp())
+                LIMIT 1
+                """
+            ),
+            {"prov": default_prov, "mver": default_mod},
+        )
+        if not has_pricing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No active pricing snapshot found for {default_prov}/{default_mod}",
+            )
 
         row = (
             await session.execute(

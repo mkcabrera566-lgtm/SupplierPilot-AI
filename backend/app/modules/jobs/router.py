@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import time
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -12,6 +13,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from app.core.db.evidence_access import (
+    assert_project_membership,
+    assert_source_version_authorized,
+)
 from app.core.db.tenant import tenant_transaction
 from app.core.queue.leases import request_job_cancel
 from app.core.queue.sse import publish_job_notification, stream_job_events
@@ -72,28 +77,41 @@ async def _authorize_job(
     if row is None:
         raise HTTPException(status_code=404, detail="Background job not found")
 
-    if actor_role not in _TENANT_WIDE_ROLES and row["job_type"] == "document_parse" and row["resource_id"]:
-        authorized = await session.scalar(
-            text(
-                """
-                SELECT 1
-                FROM document_versions dv
-                WHERE dv.tenant_id = :tid AND dv.id = :vid AND dv.uploaded_by = :uid
-                UNION ALL
-                SELECT 1
-                FROM project_document_versions pdv
-                JOIN project_memberships pm
-                  ON pm.tenant_id = pdv.tenant_id AND pm.project_id = pdv.project_id
-                WHERE pdv.tenant_id = :tid
-                  AND pdv.document_version_id = :vid
-                  AND pdv.status = 'active'
-                  AND pm.user_id = :uid
-                LIMIT 1
-                """
-            ),
-            {"tid": tenant_id, "vid": row["resource_id"], "uid": actor_user_id},
-        )
-        if not authorized:
+    if actor_role not in _TENANT_WIDE_ROLES:
+        jtype = str(row["job_type"] or "")
+        rid = row["resource_id"]
+        if jtype == "document_parse" and rid is not None:
+            try:
+                await assert_source_version_authorized(
+                    session,
+                    tenant_id=tenant_id,
+                    version_id=rid,
+                    actor_user_id=actor_user_id,
+                    actor_role=actor_role,
+                    lock=False,
+                    require_ready=False,
+                )
+            except HTTPException as exc:
+                raise HTTPException(
+                    status_code=403, detail="No authorization to access this job"
+                ) from exc
+        elif jtype in ("audit_run", "audit_run_resume") and rid is not None:
+            proj_id = await session.scalar(
+                text("SELECT project_id FROM audit_runs WHERE tenant_id = :tid AND id = :rid"),
+                {"tid": tenant_id, "rid": rid},
+            )
+            if proj_id is None:
+                raise HTTPException(status_code=403, detail="No authorization to access this job")
+            await assert_project_membership(
+                session,
+                tenant_id=tenant_id,
+                project_id=proj_id,
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+                lock=False,
+                forbidden_detail="No authorization to access this job",
+            )
+        else:
             raise HTTPException(status_code=403, detail="No authorization to access this job")
     return dict(row)
 
@@ -196,30 +214,60 @@ async def get_stream_job(
 
     async def _reauthorize() -> bool:
         try:
+            if principal.token_exp and time.time() >= principal.token_exp:
+                return False
+            live_role = principal.role
+            auth_factory = getattr(request.app.state, "auth_session_factory", None)
+            if auth_factory is not None:
+                async with auth_factory() as auth_sess:
+                    live = (
+                        await auth_sess.execute(
+                            text(
+                                """
+                                SELECT m.role, m.status AS m_status, m.authz_version,
+                                       u.status AS u_status, t.status AS t_status,
+                                       CASE WHEN CAST(:fid AS uuid) IS NULL THEN true
+                                            ELSE EXISTS (
+                                                SELECT 1 FROM auth_refresh_tokens rt
+                                                WHERE rt.family_id = CAST(:fid AS uuid)
+                                                  AND rt.tenant_id = :tid
+                                                  AND rt.user_id = :uid
+                                                  AND rt.revoked_at IS NULL
+                                                  AND rt.consumed_at IS NULL
+                                                  AND rt.expires_at > now()
+                                            )
+                                       END AS session_active
+                                FROM auth_memberships m
+                                JOIN auth_users u ON u.id = m.user_id
+                                JOIN auth_tenants_directory t ON t.id = m.tenant_id
+                                WHERE m.tenant_id = :tid AND m.user_id = :uid
+                                """
+                            ),
+                            {
+                                "tid": principal.tenant_id,
+                                "uid": principal.user_id,
+                                "fid": principal.session_family_id,
+                            },
+                        )
+                    ).mappings().one_or_none()
+                    if (
+                        live is None
+                        or live["m_status"] != "active"
+                        or live["u_status"] != "active"
+                        or live["t_status"] != "active"
+                        or not live["session_active"]
+                        or int(live["authz_version"]) != principal.authz_version
+                    ):
+                        return False
+                    live_role = str(live["role"])
             async with tenant_transaction(factory, principal.tenant_id) as session:
                 await _authorize_job(
                     session,
                     tenant_id=principal.tenant_id,
                     job_id=job_id,
                     actor_user_id=principal.user_id,
-                    actor_role=principal.role,
+                    actor_role=live_role,
                 )
-            auth_factory = getattr(request.app.state, "auth_session_factory", None)
-            if auth_factory is not None:
-                async with auth_factory() as auth_sess:
-                    active = await auth_sess.scalar(
-                        text(
-                            """
-                            SELECT 1 FROM auth_memberships m
-                            JOIN auth_users u ON u.id = m.user_id
-                            WHERE m.tenant_id = :tid AND m.user_id = :uid
-                              AND m.status = 'active' AND u.status = 'active'
-                            """
-                        ),
-                        {"tid": principal.tenant_id, "uid": principal.user_id},
-                    )
-                    if not active:
-                        return False
             return True
         except Exception:  # noqa: BLE001
             return False

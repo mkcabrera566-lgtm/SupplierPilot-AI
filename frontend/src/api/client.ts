@@ -317,6 +317,7 @@ export function subscribeRunStream(
   runId: string,
   onEvent: (ev: RunStreamEvent) => void,
   onResyncRequired?: () => void,
+  stopEvents: string[] = ['run_completed', 'approval_ready'],
 ): AbortController {
   const ctrl = new AbortController()
   let lastSeq = 0
@@ -350,7 +351,7 @@ export function subscribeRunStream(
             return
           }
           onEvent({ event: msg.event || 'message', ...parsed })
-          if (['run_completed', 'approval_ready'].includes(msg.event)) {
+          if (stopEvents.includes(msg.event)) {
             ctrl.abort()
           }
         } catch {

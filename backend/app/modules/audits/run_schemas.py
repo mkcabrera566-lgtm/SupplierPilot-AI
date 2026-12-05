@@ -14,6 +14,7 @@ class StartAuditRunRequest(BaseModel):
     budget_cap_usd: Decimal = Field(default=Decimal("25.000000"), ge=0)
     budget_cap_tokens: int = Field(default=500000, ge=1000)
     model_config_version: str = Field(default="local-v1", max_length=64)
+    readiness_mode: Literal["strict", "allow_degraded"] = "strict"
 
 
 class ChecklistEvaluationItem(BaseModel):

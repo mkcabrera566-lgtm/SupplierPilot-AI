@@ -70,50 +70,66 @@ async function loadProjects() {
   }
 }
 
+let projectEpoch = 0
+let docEpoch = 0
+let askEpoch = 0
+
 async function loadProjectDetail() {
+  const epoch = ++projectEpoch
   if (!selectedProjectId.value) {
     projectDetail.value = null
     return
   }
-  projectDetail.value = await apiFetch<AuditProjectDetail>(
-    `/api/v1/projects/${selectedProjectId.value}`,
-  )
+  const det = await apiFetch<AuditProjectDetail>(`/api/v1/projects/${selectedProjectId.value}`)
+  if (epoch !== projectEpoch) return
+  projectDetail.value = det
   const qDoc = typeof route.query.docId === 'string' ? route.query.docId : null
   const qVer = typeof route.query.versionId === 'string' ? route.query.versionId : null
 
-  if (qDoc && qVer) {
+  if (qDoc && qVer && activeLinkedDocs.value.some((d) => d.document_version_id === qVer)) {
     await openDocument(qDoc, qVer, (route.query.filename as string) || 'Document')
-  } else if (!activeVersionId.value && activeLinkedDocs.value.length > 0) {
+  } else if (activeLinkedDocs.value.length > 0) {
     const first = activeLinkedDocs.value[0]
     await openDocument(first.document_id, first.document_version_id, first.original_filename)
+  } else {
+    activeDocId.value = null
+    activeVersionId.value = null
+    parsedStructure.value = null
   }
 }
 
 async function openDocument(docId: string, versionId: string, filename: string) {
+  const epoch = ++docEpoch
   activeDocId.value = docId
   activeVersionId.value = versionId
   activeFilename.value = filename
   activeMime.value = filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream'
   loadingStructure.value = true
   try {
-    parsedStructure.value = await apiFetch<ParsedStructureResponse>(
+    const struct = await apiFetch<ParsedStructureResponse>(
       `/api/v1/documents/${docId}/versions/${versionId}/parsed-structure`,
     )
+    if (epoch !== docEpoch) return
+    parsedStructure.value = struct
   } catch (err) {
+    if (epoch !== docEpoch) return
     parsedStructure.value = null
     ElMessage.error(err instanceof Error ? err.message : '文档结构加载失败')
   } finally {
-    loadingStructure.value = false
+    if (epoch === docEpoch) {
+      loadingStructure.value = false
+    }
   }
 }
 
 async function runAsk(preset?: string) {
   if (preset) query.value = preset
   if (!selectedProjectId.value || !query.value.trim()) return
+  const epoch = ++askEpoch
   asking.value = true
   activeTab.value = 'ask'
   try {
-    askResult.value = await apiFetch<AskEvidenceResponse>(
+    const res = await apiFetch<AskEvidenceResponse>(
       `/api/v1/projects/${selectedProjectId.value}/ask`,
       {
         method: 'POST',
@@ -121,13 +137,19 @@ async function runAsk(preset?: string) {
         body: JSON.stringify({ question: query.value.trim(), top_k: 6 }),
       },
     )
+    if (epoch !== askEpoch) return
+    askResult.value = res
     if (askResult.value.citations && askResult.value.citations.length > 0) {
       await locateAskCitation(askResult.value.citations[0])
     }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : 'AI 证据问答失败')
+    if (epoch === askEpoch) {
+      ElMessage.error(err instanceof Error ? err.message : '证据检索摘要失败')
+    }
   } finally {
-    asking.value = false
+    if (epoch === askEpoch) {
+      asking.value = false
+    }
   }
 }
 
@@ -316,16 +338,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex flex-col h-[calc(100vh-56px)] bg-[var(--sp-bg)]">
-    <!-- Compact Context Bar -->
-    <div
-      class="px-4 py-2.5 bg-white border-b border-[var(--sp-border)] flex flex-wrap items-center justify-between gap-3 shrink-0"
-    >
-      <div class="flex items-center gap-2.5 flex-wrap">
+  <div class="sp-split-page">
+    <header class="sp-context-bar sp-actions justify-between">
+      <div>
+        <h1 class="text-sm font-semibold m-0">{{ t('workbench.title') }}</h1>
+        <p class="text-xs text-[var(--sp-ink-muted)] m-0">{{ t('workbench.contextSubtitle') }}</p>
+      </div>
+      <div class="sp-actions">
         <el-select
           v-model="selectedProjectId"
           :placeholder="t('workbench.selectProject')"
-          style="width: 260px"
+          class="sp-context-select"
         >
           <el-option
             v-for="p in projects"
@@ -338,7 +361,7 @@ onBeforeUnmount(() => {
         <el-select
           :model-value="activeVersionId || ''"
           placeholder="选择项目文档"
-          style="width: 240px"
+          class="sp-context-select"
           :disabled="activeLinkedDocs.length === 0"
           @change="(vid: string) => {
             const found = activeLinkedDocs.find((d) => d.document_version_id === vid)
@@ -353,8 +376,8 @@ onBeforeUnmount(() => {
           />
         </el-select>
 
-        <label v-if="selectedProjectId" class="inline-block">
-          <input type="file" accept=".pdf,.docx,.xlsx,.xls" class="hidden" @change="onUploadAndAttach" />
+        <label v-if="selectedProjectId" class="inline-block focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-blue-600 rounded-lg">
+          <input type="file" accept=".pdf,.docx,.xlsx,.xls" class="sr-only" @change="onUploadAndAttach" />
           <el-button size="small" type="primary" :loading="uploading" tag="span">
             {{ t('workbench.uploadAttach') }}
           </el-button>
@@ -392,14 +415,14 @@ onBeforeUnmount(() => {
           取消
         </el-button>
       </div>
-    </div>
+    </header>
 
     <!-- Draggable SplitPane (shared ergonomic foundation with Approvals) -->
     <SplitPane
       ref="splitPaneRef"
       storage-key="sp_split_workbench_v1"
-      :default-ratio="40"
-      :min-left-px="360"
+      :default-ratio="44"
+      :min-left-px="370"
       :min-right-px="460"
       left-label="检索与结构"
       right-label="原文预览"
@@ -408,7 +431,7 @@ onBeforeUnmount(() => {
       <template #left>
         <div class="flex-1 min-h-0 flex flex-col sp-card overflow-hidden">
           <!-- Unified AI Q&A + Hybrid Search Bar -->
-          <div class="p-3.5 border-b border-[var(--sp-border)] bg-[var(--sp-surface-subtle)] shrink-0">
+          <div class="p-3.5 border-b border-[var(--sp-border)] bg-white shrink-0">
             <form class="flex gap-2" @submit.prevent="runPrimaryQuery()">
               <el-input
                 v-model="query"
@@ -446,7 +469,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- Tabs -->
-          <div class="flex border-b border-[var(--sp-border)] px-4 bg-white text-[13px] shrink-0">
+          <div class="flex flex-wrap border-b border-[var(--sp-border)] px-2 sm:px-4 bg-white text-[13px] shrink-0">
             <button
               type="button"
               class="py-2.5 px-3 border-0 border-b-2 bg-transparent cursor-pointer font-medium transition-colors"
@@ -457,7 +480,7 @@ onBeforeUnmount(() => {
               "
               @click="activeTab = 'ask'"
             >
-              AI 证据快问
+              证据检索摘要
               <span v-if="askResult" class="ml-1 text-xs tabular-nums text-[var(--sp-ink-subtle)]">
                 ({{ askResult.citations?.length || 0 }})
               </span>
@@ -494,26 +517,69 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <!-- AI Grounded Evidence Q&A Body -->
-          <div v-if="activeTab === 'ask'" class="flex-1 overflow-y-auto p-3.5 space-y-3" v-loading="asking">
+          <!-- Grounded Evidence Retrieval Summary Body -->
+          <div v-if="activeTab === 'ask'" class="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 bg-[var(--sp-bg)]" v-loading="asking">
             <div
               v-if="!askResult"
-              class="py-12 px-4 text-center space-y-2 text-xs text-[var(--sp-ink-muted)]"
+              class="sp-empty space-y-2"
             >
-              <div class="text-sm font-semibold text-[var(--sp-ink)]">基于授权文档的原文溯源问答</div>
-              <div>直接输入合规问题，系统基于三路混合检索提取答案，点击任意编号引文即可在右侧 PDF 高亮对应段落。</div>
+              <div class="text-sm font-semibold text-[var(--sp-ink)]">基于授权文档的证据检索摘要</div>
+              <div>输入合规关键词或证书编号，系统通过三路混合检索提取原文摘要、日期角色与风险词，点击编号引文即可在右侧 PDF 高亮对应段落。</div>
             </div>
 
             <template v-else>
-              <div class="p-4 rounded-xl bg-gradient-to-br from-[#F8FAFF] to-white border border-blue-200 space-y-2.5">
+              <div
+                class="sp-card sp-actions justify-between text-xs px-3 py-2 text-[var(--sp-ink-muted)]"
+              >
+                <div class="sp-actions">
+                  <span
+                    class="sp-pill"
+                    :class="
+                      askResult.retrieval_status === 'complete'
+                        ? 'sp-pill-success'
+                        : askResult.retrieval_status === 'failed'
+                          ? 'sp-pill-danger'
+                          : 'sp-pill-warning'
+                    "
+                  >
+                    {{
+                      askResult.retrieval_status === 'complete'
+                        ? '覆盖完整'
+                        : askResult.retrieval_status === 'failed'
+                          ? '检索失败'
+                          : '覆盖降级'
+                    }}
+                  </span>
+                  <span class="sp-pill sp-pill-ai">离线检索摘要</span>
+                </div>
+                <span class="tabular-nums">锚定 {{ (askResult.citations || []).length }} 处原文</span>
+              </div>
+
+              <div
+                v-if="(askResult as any).warnings && (askResult as any).warnings.length > 0"
+                class="sp-notice sp-notice-warning space-y-1"
+              >
+                <div class="font-semibold">检索告警</div>
+                <div v-for="(w, i) in (askResult as any).warnings" :key="i">{{ w }}</div>
+              </div>
+
+              <div
+                v-if="(askResult as any).conflict_alerts && (askResult as any).conflict_alerts.length > 0"
+                class="sp-notice sp-notice-danger space-y-1"
+              >
+                <div class="font-semibold">证据冲突</div>
+                <div v-for="(ca, i) in (askResult as any).conflict_alerts" :key="i">{{ ca }}</div>
+              </div>
+
+              <div class="sp-card sp-evidence-summary p-4 space-y-3">
+                <h2 class="m-0 text-sm font-semibold text-[var(--sp-ai)]">证据检索摘要</h2>
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="sp-pill sp-pill-info">已锚定 {{ (askResult.citations || []).length }} 处原文</span>
                   <span
                     v-for="d in (askResult.key_dates || []).slice(0, 4)"
                     :key="d"
                     class="sp-pill sp-pill-neutral tabular-nums"
                   >
-                    日期 {{ d }}
+                    {{ d }}
                   </span>
                   <span
                     v-for="id in (askResult.key_identifiers || []).slice(0, 3)"
@@ -530,7 +596,7 @@ onBeforeUnmount(() => {
                     风险词: {{ rk }}
                   </span>
                 </div>
-                <div class="text-[12.5px] text-[var(--sp-ink)] whitespace-pre-line leading-relaxed">
+                <div class="text-[13px] text-[var(--sp-ink)] whitespace-pre-line break-words leading-relaxed">
                   {{ askResult.answer }}
                 </div>
               </div>
@@ -543,20 +609,16 @@ onBeforeUnmount(() => {
                   v-for="cit in askResult.citations || []"
                   :key="cit.chunk_id"
                   type="button"
-                  class="w-full text-left p-3 rounded-xl border transition-all cursor-pointer"
-                  :class="
-                    selectedChunkId === cit.chunk_id
-                      ? 'bg-[var(--sp-brand-soft)]/60 border-[var(--sp-brand)]'
-                      : 'bg-white border-[var(--sp-border)] hover:border-blue-300'
-                  "
+                  class="sp-card-interactive w-full text-left p-3 cursor-pointer"
+                  :aria-pressed="selectedChunkId === cit.chunk_id"
                   @click="locateAskCitation(cit)"
                 >
                   <div class="flex items-center justify-between gap-2 text-xs mb-1">
                     <span class="font-semibold text-[var(--sp-ink)] truncate">
-                      <span class="text-[var(--sp-brand)] mr-1">[{{ cit.index }}]</span>
+                      <span class="sp-pill sp-pill-ai mr-1">#{{ cit.index }}</span>
                       {{ cit.original_filename }}
                     </span>
-                    <span class="text-[11px] text-[var(--sp-brand)] shrink-0 tabular-nums">
+                    <span class="sp-pill sp-pill-info shrink-0">
                       {{ cit.page_no ? `第 ${cit.page_no} 页 →` : '定位 →' }}
                     </span>
                   </div>
@@ -569,11 +631,11 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- Tab Content -->
-          <div class="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-[var(--sp-bg)]">
+          <div v-else class="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5 bg-[var(--sp-bg)]">
             <template v-if="activeTab === 'search'">
               <div
                 v-if="searchResult"
-                class="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-white border border-[var(--sp-border)] text-[var(--sp-ink-muted)]"
+                class="sp-card sp-actions justify-between text-xs px-3 py-2 text-[var(--sp-ink-muted)]"
               >
                 <span
                   class="sp-pill"
@@ -584,12 +646,12 @@ onBeforeUnmount(() => {
                 <span class="tabular-nums">授权切片 {{ searchResult.authorized_chunk_count }} 条</span>
               </div>
 
-              <div v-if="!searchResult" class="text-center py-14 px-6 text-[var(--sp-ink-subtle)] text-xs leading-relaxed">
+              <div v-if="!searchResult" class="sp-empty leading-relaxed">
                 {{ t('workbench.noHits') }}
               </div>
               <div
                 v-else-if="!(searchResult.hits && searchResult.hits.length)"
-                class="text-center py-14 px-6 text-[var(--sp-ink-muted)] text-xs"
+                class="sp-empty"
               >
                 当前项目授权范围内未找到匹配切片。
               </div>
@@ -646,7 +708,7 @@ onBeforeUnmount(() => {
               <div v-if="loadingStructure" class="text-center py-12 text-[var(--sp-ink-subtle)] text-xs">
                 正在加载文档结构…
               </div>
-              <div v-else-if="!parsedStructure" class="text-center py-12 text-[var(--sp-ink-subtle)] text-xs">
+              <div v-else-if="!parsedStructure" class="sp-empty">
                 请先选择一份已关联到项目的证据文档。
               </div>
               <template v-else>
@@ -694,7 +756,7 @@ onBeforeUnmount(() => {
         />
         <div v-else class="flex flex-col h-full sp-card overflow-hidden">
           <div class="px-4 py-3 border-b border-[var(--sp-border)] bg-[var(--sp-surface-subtle)] flex items-center justify-between">
-            <div class="font-semibold text-sm text-[var(--sp-ink)]">{{ activeFilename }}</div>
+            <div class="font-semibold text-sm text-[var(--sp-ink)] min-w-0 truncate" :title="activeFilename">{{ activeFilename }}</div>
             <span class="sp-pill sp-pill-info">{{ parsedStructure?.parse_status || 'pending' }}</span>
           </div>
           <div class="flex-1 overflow-auto p-4 space-y-4">
@@ -718,3 +780,9 @@ onBeforeUnmount(() => {
     </SplitPane>
   </div>
 </template>
+
+<style scoped>
+.sp-evidence-summary {
+  border-inline-start: 3px solid var(--sp-ai-border);
+}
+</style>

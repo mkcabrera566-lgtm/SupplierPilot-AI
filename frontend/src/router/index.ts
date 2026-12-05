@@ -27,7 +27,12 @@ const router = createRouter({
       path: '/approvals',
       name: 'approvals',
       component: () => import('../views/ApprovalsView.vue'),
-      meta: { requiresAuth: true, titleKey: 'nav.approvals', fullBleed: true },
+      meta: {
+        requiresAuth: true,
+        titleKey: 'nav.approvals',
+        fullBleed: true,
+        allowedRoles: ['reviewer', 'audit_manager', 'tenant_admin'],
+      },
     },
     {
       path: '/templates',
@@ -63,7 +68,11 @@ const router = createRouter({
       path: '/governance',
       name: 'governance',
       component: () => import('../views/GovernanceView.vue'),
-      meta: { requiresAuth: true, titleKey: 'nav.governance' },
+      meta: {
+        requiresAuth: true,
+        titleKey: 'nav.governance',
+        allowedRoles: ['audit_manager', 'tenant_admin'],
+      },
     },
   ],
 })
@@ -77,6 +86,10 @@ router.beforeEach(async (to) => {
     return { name: 'login' }
   }
   if (to.name === 'login' && auth.principal) {
+    return { name: 'dashboard' }
+  }
+  const allowed = to.meta.allowedRoles as string[] | undefined
+  if (allowed && auth.principal && !allowed.includes(auth.principal.role)) {
     return { name: 'dashboard' }
   }
   return true

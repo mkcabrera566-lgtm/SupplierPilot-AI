@@ -7,6 +7,12 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 
+class ProblemHTTPException(HTTPException):
+    def __init__(self, status_code: int, detail: str, *, code: str):
+        super().__init__(status_code=status_code, detail=detail)
+        self.code = code
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.middleware("http")
     async def request_id(request: Request, call_next):
@@ -37,7 +43,7 @@ def install_error_handlers(app: FastAPI) -> None:
             title = HTTPStatus(exc.status_code).phrase
         except ValueError:
             title = "HTTP Error"
-        code = f"HTTP_{exc.status_code}"
+        code = exc.code if isinstance(exc, ProblemHTTPException) else f"HTTP_{exc.status_code}"
         response = problem(request, exc.status_code, title, str(exc.detail), code)
         if exc.headers:
             response.headers.update(exc.headers)

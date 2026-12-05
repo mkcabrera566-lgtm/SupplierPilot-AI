@@ -152,14 +152,12 @@ onMounted(load)
 <template>
   <div class="space-y-4" v-loading="loading">
     <!-- Header -->
-    <div class="sp-card px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+    <header class="sp-page-header">
       <div>
-        <h2 class="text-base font-semibold text-[var(--sp-ink)] m-0">合规审查规则库（Playbooks）</h2>
-        <p class="text-xs text-[var(--sp-ink-muted)] mt-1 mb-0">
-          沉淀供应链质量、商业合同法务、招投标防废标与 EHS 安全环保多场景审查标准，支持自定义检查项与风险权重。
-        </p>
+        <h2>合规审查规则库（Playbooks）</h2>
+        <p>管理供应商、合同、招投标和 EHS 检查项及风险权重。</p>
       </div>
-      <div class="flex flex-wrap gap-2">
+      <div class="sp-actions">
         <el-button v-if="canBootstrap" plain :loading="bootstrapping" @click="importPresets">
           同步行业标准库
         </el-button>
@@ -167,11 +165,11 @@ onMounted(load)
           + 新建规则模板
         </el-button>
       </div>
-    </div>
+    </header>
 
     <div
       v-if="templates.length === 0"
-      class="sp-card py-14 text-center space-y-3 text-xs text-[var(--sp-ink-muted)]"
+      class="sp-empty space-y-3"
     >
       <div class="text-sm font-semibold text-[var(--sp-ink)]">暂无审查规则模板</div>
       <div>点击右上角「同步行业标准库」，一键加载 4 套常用中文合规审查清单。</div>
@@ -184,12 +182,8 @@ onMounted(load)
           v-for="tpl in templates"
           :key="tpl.id"
           type="button"
-          class="w-full text-left p-4 rounded-xl border transition-all cursor-pointer"
-          :class="
-            selectedTemplate?.id === tpl.id
-              ? 'bg-white border-[var(--sp-brand)] ring-2 ring-blue-100 shadow-xs'
-              : 'bg-white border-[var(--sp-border)] hover:border-slate-300'
-          "
+          class="sp-card-interactive w-full text-left p-4 cursor-pointer"
+          :aria-pressed="selectedTemplate?.id === tpl.id"
           @click="selectedId = tpl.id"
         >
           <div class="flex items-center justify-between gap-2 mb-1.5">
@@ -210,7 +204,7 @@ onMounted(load)
       <div v-if="selectedTemplate" class="lg:col-span-8 sp-card overflow-hidden">
         <div class="px-5 py-4 border-b border-[var(--sp-border)] flex flex-wrap items-center justify-between gap-3 bg-[var(--sp-surface-subtle)]">
           <div>
-            <div class="flex items-center gap-2">
+            <div class="sp-actions">
               <h3 class="text-base font-semibold text-[var(--sp-ink)] m-0">
                 {{ selectedTemplate.name }}
               </h3>
@@ -222,7 +216,11 @@ onMounted(load)
               共 {{ selectedTemplate.items.length }} 条检查项 · 每次审查任务会自动冻结快照，确保审计口径可复现
             </div>
           </div>
-          <el-button type="primary" size="small" @click="router.push('/')">
+          <el-button
+            type="primary"
+            size="small"
+            @click="router.push({ path: '/', query: { templateId: selectedTemplate.id } })"
+          >
             去工作台使用此模板 →
           </el-button>
         </div>
