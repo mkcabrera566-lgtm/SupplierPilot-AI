@@ -1,9 +1,33 @@
 # SupplierPilot AI — 企业级供应商合规审计智能平台
 
+[![CI](https://github.com/mkcabrera566-lgtm/SupplierPilot-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/mkcabrera566-lgtm/SupplierPilot-AI/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)
+![Tailwind CSS 4](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)
+
 > **可验证、可追溯、可私有化部署的企业供应商审计智能工作台**  
 > 拒绝“黑盒聊天式 AI”。从无 AGPL 文档解析与离线 RapidOCR、三路混合检索、反幻觉服务端引文核验、持久化 LangGraph 审计状态机，到人员级职责分离（SoD）双屏审批、中文 PDF/安全 Excel 正式报告签发、CAPA 整改闭环与原子成本治理——全链路均锚定不可变源文件版本与数据库级多租户硬隔离。
 
 ---
+
+## Product Showcase (界面实景)
+
+| 企业登录 | 智能审查台 |
+| --- | --- |
+| ![企业级双栏登录页](docs/images/01-login.png) | ![智能审查台的场景选择与批量上传](docs/images/02-dashboard.png) |
+| **证据工作台** | **系统治理** |
+| ![证据检索与 PDF 原文定位双栏工作台](docs/images/03-workbench.png) | ![系统治理的原子预算与模型账本](docs/images/04-governance.png) |
+
+工作台截图使用本地演示租户中的预置证据。
+
+## 1-Minute Quick Demo (`examples/`)
+
+- **证照日期冲突** · 选择 `ISO-9001-QMS`，将两份文件一起拖入智能审查台。证书编号 `ISO-9001-2026-8812` 的有效期在两份材料中分别为 `2027-03-01` 和 `2026-03-01`。[ISO 9001 证书（PDF）](examples/01_Apex_ISO9001_Certificate_2026.pdf) · [供应商资质汇总（XLSX）](examples/02_Apex_Supplier_Qualification_Summary.xlsx)
+- **合同风险** · 选择 `CONTRACT-RISK` 并上传合同草案，查看交付时限、违约金上限、知识产权、单方解约和保密条款。[采购框架合同草案（DOCX）](examples/03_Master_Procurement_Contract_Draft.docx)
+
+启动本地服务后即可按步骤提交两项审查。[演示操作指南](examples/README.md)
 
 ## 核心工程特性
 

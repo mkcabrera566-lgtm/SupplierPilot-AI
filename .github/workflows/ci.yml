@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/uv.lock
+      - name: Install locked backend dependencies
+        run: |
+          python -m pip install uv
+          uv export --frozen --extra dev --no-emit-project --output-file "$RUNNER_TEMP/backend-requirements.txt"
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/backend-requirements.txt"
+          python -m pip install --no-deps -e .
+      - run: ruff check app tests
+      - run: lint-imports
+      - run: pytest tests/unit tests/eval -v
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --registry=https://registry.npmjs.org/ --replace-registry-host=always
+      - run: npm run build
+
+  openapi-drift:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/uv.lock
+      - name: Install locked runtime dependencies
+        run: |
+          python -m pip install uv
+          uv export --frozen --no-emit-project --output-file "$RUNNER_TEMP/backend-requirements.txt"
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/backend-requirements.txt"
+      - name: Check the committed OpenAPI schema
+        run: |
+          python scripts/export_openapi.py "$RUNNER_TEMP/openapi.json"
+          diff -u --strip-trailing-cr ../frontend/openapi.json "$RUNNER_TEMP/openapi.json"

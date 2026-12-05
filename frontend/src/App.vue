@@ -13,6 +13,7 @@ const auth = useAuthStore()
 
 const userCollapsed = ref(false)
 const pendingApprovalCount = ref<number | null>(null)
+const signingOut = ref(false)
 
 const isFullBleed = computed(() => Boolean(route.meta.fullBleed))
 const isCollapsed = computed(() => isFullBleed.value || userCollapsed.value)
@@ -104,9 +105,14 @@ function toggleLocale() {
 async function onUserMenuCommand(cmd: string) {
   if (cmd === 'lang') {
     toggleLocale()
-  } else if (cmd === 'logout') {
-    await auth.logout()
-    await router.push({ name: 'login' })
+  } else if (cmd === 'logout' && !signingOut.value) {
+    signingOut.value = true
+    try {
+      await auth.logout()
+      await router.replace('/login')
+    } finally {
+      signingOut.value = false
+    }
   }
 }
 
@@ -125,7 +131,7 @@ onMounted(() => {
 <template>
   <router-view v-if="route.name === 'login'" />
 
-  <div v-else class="sp-shell">
+  <div v-else-if="auth.principal" class="sp-shell">
     <aside
       class="sp-sidebar"
       :class="{ 'is-collapsed': isCollapsed }"
@@ -305,7 +311,7 @@ onMounted(() => {
                   <div class="text-[11px] text-[var(--sp-ink-subtle)] mt-0.5">{{ roleLabel }}</div>
                 </div>
                 <el-dropdown-item command="lang">{{ t('app.langSwitch') }}</el-dropdown-item>
-                <el-dropdown-item command="logout" divided>
+                <el-dropdown-item command="logout" :disabled="signingOut" divided>
                   <span class="text-rose-600">{{ t('app.logout') }}</span>
                 </el-dropdown-item>
               </el-dropdown-menu>
