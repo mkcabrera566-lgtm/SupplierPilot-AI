@@ -132,6 +132,9 @@ async function loadDocument() {
     const targetPage = props.highlightProvenance?.page
     currentPage.value =
       targetPage && targetPage >= 1 && targetPage <= doc.numPages ? targetPage : 1
+    // The loading placeholder replaces the canvas. Wait until it is mounted before rendering.
+    loading.value = false
+    await nextTick()
     if (fitWidthMode.value) {
       await computeFitWidthScale()
     }

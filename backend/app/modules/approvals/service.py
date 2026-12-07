@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.approval_package import build_canonical_approval_package
+from app.core.certificate_conflicts import warning_messages
 from app.core.db.authz_guard import assert_live_authz_in_tx
 from app.core.db.tenant import tenant_transaction
 from app.core.ids import new_uuid7
@@ -395,7 +396,7 @@ async def get_approval_detail(
             can_approve = False
             block_reason = "SoD: 实质编辑人不可自审"
 
-        consistency_warnings = list(pkg.get("consistency_warnings") or row["consistency_warnings_json"] or [])
+        consistency_warnings = warning_messages(pkg.get("consistency_warnings") or row["consistency_warnings_json"] or [])
         visual_confirmations = list(pkg.get("visual_confirmations") or row["visual_confirmations_json"] or [])
 
         return ApprovalDetailResponse(

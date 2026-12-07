@@ -58,9 +58,27 @@ class AuditRunSummary(BaseModel):
     job_id: UUID | None = None
 
 
+class CertificateConflictEvidence(BaseModel):
+    document_id: UUID
+    document_version_id: UUID
+    original_filename: str
+    expiry_date: str
+    kind: Literal["pdf", "spreadsheet"]
+    anchor: dict | None = None
+    sheet_name: str | None = None
+    cell: str | None = None
+
+
+class CertificateConflict(BaseModel):
+    certificate_id: str
+    message: str
+    evidence: list[CertificateConflictEvidence]
+
+
 class AuditRunDetailResponse(AuditRunSummary):
     snapshot_seq: int = 0
     consistency_warnings: list[str] = Field(default_factory=list)
+    certificate_conflicts: list[CertificateConflict] = Field(default_factory=list)
     frozen_manifest: dict = Field(default_factory=dict)
     evaluations: list[ChecklistEvaluationItem] = Field(default_factory=list)
     pending_approval_id: UUID | None = None

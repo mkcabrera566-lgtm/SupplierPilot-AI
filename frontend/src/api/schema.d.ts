@@ -1554,6 +1554,8 @@ export interface components {
         };
         /** AuditRunDetailResponse */
         AuditRunDetailResponse: {
+            /** Certificate Conflicts */
+            certificate_conflicts?: components["schemas"]["CertificateConflict"][];
             /** Completed At */
             completed_at?: string | null;
             /** Consistency Warnings */
@@ -1998,6 +2000,45 @@ export interface components {
             submitted_by: string;
             /** Summary */
             summary: string;
+        };
+        /** CertificateConflict */
+        CertificateConflict: {
+            /** Certificate Id */
+            certificate_id: string;
+            /** Evidence */
+            evidence: components["schemas"]["CertificateConflictEvidence"][];
+            /** Message */
+            message: string;
+        };
+        /** CertificateConflictEvidence */
+        CertificateConflictEvidence: {
+            /** Anchor */
+            anchor?: {
+                [key: string]: unknown;
+            } | null;
+            /** Cell */
+            cell?: string | null;
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /**
+             * Document Version Id
+             * Format: uuid
+             */
+            document_version_id: string;
+            /** Expiry Date */
+            expiry_date: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pdf" | "spreadsheet";
+            /** Original Filename */
+            original_filename: string;
+            /** Sheet Name */
+            sheet_name?: string | null;
         };
         /** ChecklistEvaluationItem */
         ChecklistEvaluationItem: {

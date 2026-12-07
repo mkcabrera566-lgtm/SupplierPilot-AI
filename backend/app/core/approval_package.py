@@ -14,6 +14,8 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.core.certificate_conflicts import warning_messages
+
 _VERDICT_FACTORS = {
     "pass": Decimal("1.0"),
     "partial": Decimal("0.5"),
@@ -227,7 +229,7 @@ async def build_canonical_approval_package(
         )
 
     score, risk_tier, breakdown = compute_score_from_findings(findings_list)
-    consistency_warnings = list(run_row["consistency_warnings_json"] or [])
+    consistency_warnings = warning_messages(run_row["consistency_warnings_json"] or [])
     manifest = dict(run_row["frozen_manifest_json"] or {})
 
     package = {
