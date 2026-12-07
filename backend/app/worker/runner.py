@@ -142,7 +142,7 @@ async def run_loop(dispatch_mode: str = "inline", poll_interval: float = 1.5) ->
                                 step_id=UUID(str(step_id_raw)),
                                 lease_owner=lease_owner,
                                 redis_url=settings.redis_url,
-                                enable_ocr=True,
+                                enable_ocr=settings.enable_ocr,
                                 use_sandbox=True,
                             )
                             logger.info("Processed parse step %s -> %s", step_id_raw, res.get("outcome"))

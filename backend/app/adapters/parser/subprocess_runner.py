@@ -79,7 +79,7 @@ def run_parse_in_sandbox(
     *,
     detected_mime: str,
     document_sha256: str,
-    enable_ocr: bool = True,
+    enable_ocr: bool = False,
     timeout_seconds: float = 120.0,
     max_memory_mb: int = 1024,
 ) -> ParsedDocument:

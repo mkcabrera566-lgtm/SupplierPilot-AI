@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     s3_access_key: str = ""
     s3_secret_key: str = ""
     llm_egress_policy: Literal["private_network_only", "allow_configured"] = "private_network_only"
+    enable_ocr: bool = False
     max_upload_size_mb: int = Field(default=50, gt=0)
     metrics_port: int = Field(default=9100, ge=1, le=65535)
 

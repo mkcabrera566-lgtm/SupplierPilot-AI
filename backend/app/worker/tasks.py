@@ -47,6 +47,7 @@ def parse_document_task(self, tenant_id: str, step_id: str) -> dict:
                 step_id=UUID(step_id),
                 lease_owner=lease_owner,
                 redis_url=settings.redis_url,
+                enable_ocr=settings.enable_ocr,
             )
         finally:
             await engine.dispose()
@@ -92,13 +93,23 @@ def resume_audit_task(self, tenant_id: str, step_id: str) -> dict:
 
     async def _run() -> dict:
         engine = build_engine(settings.app_db_url, pool_size=2, max_overflow=2)
+        auth_engine = build_engine(settings.auth_db_url, pool_size=1, max_overflow=1) if settings.sp_auth_password else None
+        auth_factory = build_session_factory(auth_engine) if auth_engine is not None else None
         factory = build_session_factory(engine)
         storage = build_storage_backend(settings)
         try:
             return await execute_audit_resume_step(
-                factory, storage, settings, tenant_id=UUID(tenant_id), step_id=UUID(step_id), lease_owner=lease_owner
+                factory,
+                storage,
+                settings,
+                tenant_id=UUID(tenant_id),
+                step_id=UUID(step_id),
+                lease_owner=lease_owner,
+                auth_session_factory=auth_factory,
             )
         finally:
             await engine.dispose()
+            if auth_engine is not None:
+                await auth_engine.dispose()
 
     return _run_async(_run())

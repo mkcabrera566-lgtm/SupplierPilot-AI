@@ -246,6 +246,18 @@ async def put_egress_policy(
     principal: Annotated[CurrentPrincipal, _REQUIRE_ADMIN],
 ):
     factory, settings = _deps(request)
+    cloud_providers = {"openai", "anthropic", "google"}
+    selected_providers = (
+        set(payload.allowed_providers) | {payload.default_provider.strip()}
+        | set(payload.provider_base_urls) | set(payload.provider_api_keys)
+    )
+    selected_providers = {provider.strip().lower() for provider in selected_providers}
+    if settings.llm_egress_policy == "private_network_only" and (
+        payload.data_egress_policy == "allow_configured" or selected_providers & cloud_providers
+    ):
+        raise HTTPException(
+            status_code=403, detail="Deployment enforces private_network_only egress policy"
+        )
     master_key = settings.encryption_master_key
     default_prov = payload.default_provider.strip()
     default_mod = payload.default_model_version.strip()

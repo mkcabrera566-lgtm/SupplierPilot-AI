@@ -20,6 +20,7 @@ import io
 import json
 import re
 import sys
+from dataclasses import replace
 from decimal import Decimal
 from uuid import UUID
 
@@ -643,6 +644,14 @@ def _build_callbacks(
                     attestation_id=valid_att_id,
                     attestation_meta=att_meta,
                 )
+
+                if verified.business_verdict == "pass" and (
+                    not frozen_docs
+                    or any(doc.get("parse_status") != "complete" for doc in frozen_docs)
+                    or search_res.retrieval_status != "complete"
+                ):
+                    verified = replace(verified, business_verdict="needs_review")
+                    rationale += " Incomplete parsing or retrieval requires manual review."
 
                 # Fenced atomic commit checking BOTH run fence + item fence + expiry + cancellation (Finding #13)
                 async with tenant_transaction(app_session_factory, tid) as session:

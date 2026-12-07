@@ -25,6 +25,7 @@ COMPATIBLE_ALEMBIC_REVISIONS = frozenset(
         "0011_m4_model_config",
         "0012_m4_service_keys",
         "0013_api_key_live_authz",
+        "0014_pilot_project_purge",
     }
 )
 

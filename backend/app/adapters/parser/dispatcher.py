@@ -26,7 +26,7 @@ class DefaultDocumentParser:
         *,
         detected_mime: str,
         document_sha256: str,
-        enable_ocr: bool = True,
+        enable_ocr: bool = False,
     ) -> ParsedDocument:
         mime = (detected_mime or "").lower().strip()
         if mime == "application/pdf":

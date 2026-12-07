@@ -84,7 +84,7 @@ async def execute_parse_step(
     lease_owner: str,
     embedding_port: EmbeddingPort | None = None,
     redis_url: str | None = None,
-    enable_ocr: bool = True,
+    enable_ocr: bool = False,
     lease_seconds: int = 180,
     parse_timeout_seconds: float = 120.0,
     use_sandbox: bool = True,

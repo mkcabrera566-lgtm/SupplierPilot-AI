@@ -308,7 +308,7 @@ def parse_pdf(
     *,
     document_sha256: str,
     ocr_engine: OCRPort | None = None,
-    enable_ocr: bool = True,
+    enable_ocr: bool = False,
     render_dpi: int = _DEFAULT_RENDER_DPI,
 ) -> ParsedDocument:
     """Parse PDF via pypdfium2 + pdfplumber + optional offline RapidOCR."""
@@ -448,9 +448,10 @@ def parse_pdf(
                                     provenance=prov.model_dump(),
                                 )
                             )
-                    elif needs_ocr and enable_ocr and ocr_engine is None:
+                    elif needs_ocr and (not enable_ocr or ocr_engine is None):
                         ocr_unavailable_pages += 1
-                        warnings.append(f"Page {page_num} needed OCR ({ocr_reason}) but OCR engine is unavailable")
+                        ocr_state = "OCR disabled" if not enable_ocr else "OCR engine unavailable"
+                        warnings.append(f"Page {page_num} requires manual review ({ocr_reason}; {ocr_state})")
 
                     pages_geo.append(
                         PdfPageGeometry(

@@ -1,0 +1,31 @@
+# Controlled intranet pilot. Requires Docker Compose >= 2.24.4 for !override.
+# docker compose -f docker-compose.yml -f compose.pilot.yml --profile app --profile s3 config
+x-pilot-environment: &pilot_environment
+  ENABLE_OCR: "false"
+  LLM_EGRESS_POLICY: "private_network_only"
+
+services:
+  api:
+    environment: *pilot_environment
+    networks: !override ["internal_only"]
+  migrate:
+    environment: *pilot_environment
+    networks: !override ["internal_only"]
+  worker:
+    environment: *pilot_environment
+    networks: !override ["internal_only"]
+  worker-audit:
+    environment: *pilot_environment
+    networks: !override ["internal_only"]
+  scheduler:
+    environment: *pilot_environment
+    networks: !override ["internal_only"]
+  postgres:
+    networks: !override ["internal_only"]
+  redis:
+    networks: !override ["internal_only"]
+  minio:
+    networks: !override ["internal_only"]
+  web:
+    networks: !override ["default", "internal_only"]
+    ports: !override ["127.0.0.1:5173:8080"]

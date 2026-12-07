@@ -4526,6 +4526,53 @@
         "title": "ProjectMemberUpsertRequest",
         "type": "object"
       },
+      "ProjectPurgeResponse": {
+        "properties": {
+          "deleted_documents": {
+            "title": "Deleted Documents",
+            "type": "integer"
+          },
+          "deleted_parses": {
+            "title": "Deleted Parses",
+            "type": "integer"
+          },
+          "deleted_reports": {
+            "title": "Deleted Reports",
+            "type": "integer"
+          },
+          "deleted_storage_objects": {
+            "title": "Deleted Storage Objects",
+            "type": "integer"
+          },
+          "deleted_versions": {
+            "title": "Deleted Versions",
+            "type": "integer"
+          },
+          "failed_storage_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failed Storage Keys",
+            "type": "array"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "deleted_documents",
+          "deleted_versions",
+          "deleted_parses",
+          "deleted_reports",
+          "deleted_storage_objects",
+          "failed_storage_keys"
+        ],
+        "title": "ProjectPurgeResponse",
+        "type": "object"
+      },
       "QuickSetupProjectRequest": {
         "properties": {
           "category": {
@@ -7960,6 +8007,49 @@
           }
         },
         "summary": "Upsert Member Route",
+        "tags": [
+          "audits"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/purge": {
+      "delete": {
+        "operationId": "purge_project_route_api_v1_projects__project_id__purge_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectPurgeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Purge Project Route",
         "tags": [
           "audits"
         ]
