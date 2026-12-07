@@ -31,6 +31,7 @@ from sqlalchemy import text
 from app.adapters.embeddings.local_hash_embedding import LocalDeterministicEmbeddingAdapter
 from app.adapters.llm.gateway import ModelGateway
 from app.core.approval_package import build_canonical_approval_package
+from app.core.certificate_conflicts import certificate_expiry_conflicts, warning_messages
 from app.core.config import Settings
 from app.core.db.tenant import tenant_transaction
 from app.core.ids import new_uuid7
@@ -822,14 +823,17 @@ def _build_callbacks(
                 parse_ids = [UUID(str(d["parse_id"])) for d in frozen_docs if d.get("parse_id")]
                 doc_names = {str(d["version_id"]): str(d.get("original_filename") or d["version_id"]) for d in frozen_docs if d.get("version_id")}
 
-                warnings: list[str] = []
+                warnings: list[str | dict] = []
+                is_qms = {"QMS-01", "QMS-04"} <= {
+                    item.get("item_code") for item in manifest.get("checklist_items", [])
+                }
                 if len(parse_ids) >= 2:
                     # Intersect frozen parses with live active project attachments (Finding #8)
                     chunk_rows = (
                         await session.execute(
                             text(
                                 """
-                                SELECT dc.document_version_id, dc.content
+                                SELECT dc.document_version_id, dc.content, dc.provenance_json
                                 FROM document_chunks dc
                                 JOIN project_document_versions pdv
                                   ON pdv.tenant_id = dc.tenant_id
@@ -848,6 +852,12 @@ def _build_callbacks(
                         )
                     ).mappings().all()
 
+                    if is_qms:
+                        warnings.extend(
+                            certificate_expiry_conflicts(
+                                chunk_rows, {str(d["version_id"]): d for d in frozen_docs}
+                            )
+                        )
                     # Track per-identifier dates & polarities across distinct document_version_ids
                     id_dates: dict[str, dict[str, set[str]]] = {}
                     id_polarity: dict[str, dict[str, set[str]]] = {}
@@ -869,7 +879,7 @@ def _build_callbacks(
                         has_pos = any(tok in low for tok in _CONSISTENCY_POS)
                         has_neg = any(tok in low for tok in _CONSISTENCY_NEG)
                         for fid in found_ids:
-                            if found_dates:
+                            if found_dates and not is_qms:
                                 id_dates.setdefault(fid, {}).setdefault(dvid_str, set()).update(found_dates)
                             if has_pos and not has_neg:
                                 id_polarity.setdefault(fid, {}).setdefault(dvid_str, set()).add("positive")
@@ -927,12 +937,12 @@ def _build_callbacks(
                         "node": "cross_document_consistency",
                         "evaluation_revision": eval_rev,
                         "warning_count": len(warnings),
-                        "warnings": warnings,
+                        "warnings": warning_messages(warnings),
                         "progress_pct": 80,
                     },
                 )
             await _notify_run(settings.redis_url, tenant_id=tid, run_id=rid, event_type="consistency_checked")
-            return {"consistency_warnings": warnings}
+            return {"consistency_warnings": warning_messages(warnings)}
 
         return _run_coro_sync(_do())
 

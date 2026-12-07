@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.approval_package import build_canonical_approval_package
+from app.core.certificate_conflicts import warning_messages
 from app.core.db.evidence_access import (
     fetch_project_active_version_ids,
     frozen_manifest_document_version_ids,
@@ -658,7 +659,8 @@ async def get_run_detail(
         return AuditRunDetailResponse(
             **run,
             snapshot_seq=snapshot_seq,
-            consistency_warnings=consistency_warnings,
+            consistency_warnings=warning_messages(consistency_warnings),
+            certificate_conflicts=[w for w in consistency_warnings if isinstance(w, dict)],
             frozen_manifest=manifest,
             evaluations=[ChecklistEvaluationItem(**dict(er)) for er in eval_rows],
             pending_approval_id=pending_approval,

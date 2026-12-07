@@ -1213,6 +1213,13 @@
       },
       "AuditRunDetailResponse": {
         "properties": {
+          "certificate_conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/CertificateConflict"
+            },
+            "title": "Certificate Conflicts",
+            "type": "array"
+          },
           "completed_at": {
             "anyOf": [
               {
@@ -2311,6 +2318,105 @@
           "created_at"
         ],
         "title": "CapaSubmissionItem",
+        "type": "object"
+      },
+      "CertificateConflict": {
+        "properties": {
+          "certificate_id": {
+            "title": "Certificate Id",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/CertificateConflictEvidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "certificate_id",
+          "message",
+          "evidence"
+        ],
+        "title": "CertificateConflict",
+        "type": "object"
+      },
+      "CertificateConflictEvidence": {
+        "properties": {
+          "anchor": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor"
+          },
+          "cell": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "document_version_id": {
+            "format": "uuid",
+            "title": "Document Version Id",
+            "type": "string"
+          },
+          "expiry_date": {
+            "title": "Expiry Date",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "pdf",
+              "spreadsheet"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "original_filename": {
+            "title": "Original Filename",
+            "type": "string"
+          },
+          "sheet_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Name"
+          }
+        },
+        "required": [
+          "document_id",
+          "document_version_id",
+          "original_filename",
+          "expiry_date",
+          "kind"
+        ],
+        "title": "CertificateConflictEvidence",
         "type": "object"
       },
       "ChecklistEvaluationItem": {

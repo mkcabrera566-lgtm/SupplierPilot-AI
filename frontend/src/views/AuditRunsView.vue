@@ -10,10 +10,12 @@ import {
   type AuditRunDetailResponse,
   type AuditRunSummary,
   type MemberItem,
+  type ParsedStructureResponse,
   type ReportItemResponse,
   type RunFindingItem,
   type RunStreamEvent,
 } from '../api/client'
+import PdfEvidenceViewer, { type PdfOverlayProvenance } from '../components/PdfEvidenceViewer.vue'
 import { useAuthStore } from '../stores/auth'
 
 const route = useRoute()
@@ -26,6 +28,47 @@ const runs = ref<AuditRunSummary[]>([])
 const selectedRunId = ref('')
 const runDetail = ref<AuditRunDetailResponse | null>(null)
 const findings = ref<RunFindingItem[]>([])
+type ConflictSource = NonNullable<AuditRunDetailResponse['certificate_conflicts']>[number]['evidence'][number]
+const conflictSource = ref<ConflictSource | null>(null)
+const conflictDialog = ref(false)
+const cellValue = ref<string | null>(null)
+const cellError = ref(false)
+
+const plainWarnings = computed(() => {
+  const structured = new Set(runDetail.value?.certificate_conflicts?.map((c) => c.message))
+  return (runDetail.value?.consistency_warnings || []).filter((w) => !structured.has(w))
+})
+
+watch(selectedRunId, () => {
+  conflictDialog.value = false
+  conflictSource.value = null
+})
+
+async function openConflictSource(source: ConflictSource) {
+  conflictSource.value = source
+  conflictDialog.value = true
+  cellValue.value = null
+  cellError.value = false
+  if (source.kind !== 'spreadsheet' || !source.sheet_name || !source.cell) return
+  try {
+    const match = /^([A-Z]+)([1-9]\d*)$/.exec(source.cell)
+    if (!match) throw new Error('Invalid cell')
+    const col = [...match[1]].reduce((acc, letter) => acc * 26 + letter.charCodeAt(0) - 64, 0) - 1
+    const row = Number(match[2]) - 1
+    const structure = await apiFetch<ParsedStructureResponse>(
+      `/api/v1/documents/${source.document_id}/versions/${source.document_version_id}/parsed-structure`,
+    )
+    if (conflictSource.value !== source || !conflictDialog.value) return
+    const sheet = structure.tables?.find((t) => t.sheet_name === source.sheet_name)
+    const cells = (sheet?.cells || []) as Array<{ row: number; col: number; text?: string }>
+    const found = cells.find((c) => c.row === row && c.col === col)
+    if (found?.text?.trim() !== source.expiry_date) throw new Error('Cell could not be verified')
+    cellValue.value = found.text
+  } catch {
+    if (conflictSource.value === source && conflictDialog.value) cellError.value = true
+  }
+}
+
 const loadingRuns = ref(false)
 const startingRun = ref(false)
 
@@ -765,7 +808,17 @@ onBeforeUnmount(disconnectStream)
               <div class="font-semibold">
                 跨文档一致性校验发现 {{ runDetail.consistency_warnings.length }} 项冲突
               </div>
-              <div v-for="(w, i) in runDetail.consistency_warnings" :key="i">• {{ w }}</div>
+              <div v-for="conflict in runDetail.certificate_conflicts" :key="conflict.certificate_id" class="mt-2">
+                <div class="font-medium">证书 {{ conflict.certificate_id }}：到期日不一致</div>
+                <div v-for="source in conflict.evidence" :key="`${source.document_version_id}:${source.expiry_date}`">
+                  <el-button size="small" text @click="openConflictSource(source)">
+                    {{ source.original_filename }} ·
+                    {{ source.kind === 'pdf' ? `第 ${source.anchor?.page} 页` : `${source.sheet_name}!${source.cell}` }}
+                    · {{ source.expiry_date }}
+                  </el-button>
+                </div>
+              </div>
+              <div v-for="(w, i) in plainWarnings" :key="i">• {{ w }}</div>
             </div>
 
             <!-- Collapsible Technical & Budget Metadata -->
@@ -1094,4 +1147,24 @@ onBeforeUnmount(disconnectStream)
       </template>
     </el-dialog>
   </div>
+  <el-dialog v-model="conflictDialog" title="冲突证据原文" width="min(94vw, 920px)" destroy-on-close>
+    <template v-if="conflictSource?.kind === 'pdf'">
+      <div style="height: 66vh">
+        <PdfEvidenceViewer
+          :document-id="conflictSource.document_id"
+          :version-id="conflictSource.document_version_id"
+          :filename="conflictSource.original_filename"
+          :highlight-provenance="conflictSource.anchor as PdfOverlayProvenance"
+          :highlight-label="`证书到期日 · ${conflictSource.expiry_date}`"
+        />
+      </div>
+    </template>
+    <template v-else-if="conflictSource">
+      <div class="font-medium">{{ conflictSource.original_filename }}</div>
+      <div>{{ conflictSource.sheet_name }}!{{ conflictSource.cell }}</div>
+      <div v-if="cellError" role="alert">未能从当前解析结果核实该单元格，或没有访问权限。</div>
+      <div v-else-if="cellValue !== null" class="sp-notice sp-notice-warning mt-2">{{ cellValue }}</div>
+      <div v-else>正在读取原始单元格…</div>
+    </template>
+  </el-dialog>
 </template>
