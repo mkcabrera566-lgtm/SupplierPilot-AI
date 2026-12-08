@@ -8,6 +8,10 @@ set -eu
 COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-supplierpilot-ai}"
 COMPOSE_ARGS="${COMPOSE_ARGS:--p ${COMPOSE_PROJECT}}"
 BACKUP_ROOT="${BACKUP_ROOT:-./backups}"
+BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
+case "${BACKUP_RETENTION_DAYS}" in
+  ''|*[!0-9]*) echo "ERROR: BACKUP_RETENTION_DAYS must be a non-negative integer" >&2; exit 1 ;;
+esac
 BACKUP_STORAGE_MODE="${BACKUP_STORAGE_MODE:-volume}"
 STORAGE_VOLUME="${STORAGE_VOLUME:-${COMPOSE_PROJECT}_storage_data}"
 STORAGE_DIR="${STORAGE_LOCAL_PATH:-./backend/data}"
@@ -129,6 +133,7 @@ echo "[4/5] Computing SHA-256 cryptographic manifest..."
 cat > "${TMP_DIR}/metadata.json" <<EOF
 {
   "schema_version": 1,
+  "retention_days": ${BACKUP_RETENTION_DAYS},
   "created_at_utc": "${STAMP}",
   "compose_project": "${COMPOSE_PROJECT}",
   "storage_mode": "${BACKUP_STORAGE_MODE}",
@@ -155,4 +160,12 @@ if [ -n "${BACKUP_PASSPHRASE:-}" ] || [ -n "${BACKUP_PASSPHRASE_FILE:-}" ]; then
 else
   mv "${TMP_DIR}" "${OUT_DIR}"
   echo "Consistent backup created: ${OUT_DIR}"
+fi
+
+# Only completed backups at the root are eligible; never follow symlinks or prune staging data.
+if [ "${BACKUP_RETENTION_DAYS}" -gt 0 ]; then
+  find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 \
+    \( -type d -name 'sp-backup-*' -o -type f -name 'sp-backup-*.spbak' \) \
+    ! -name "sp-backup-${STAMP}" ! -name "sp-backup-${STAMP}.spbak" \
+    -mmin +"$((BACKUP_RETENTION_DAYS * 1440))" -exec rm -rf -- {} +
 fi

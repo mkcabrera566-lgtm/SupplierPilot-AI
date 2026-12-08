@@ -184,5 +184,5 @@ class DocumentParserPort(Protocol):
         *,
         detected_mime: str,
         document_sha256: str,
-        enable_ocr: bool = True,
+        enable_ocr: bool = False,
     ) -> ParsedDocument: ...

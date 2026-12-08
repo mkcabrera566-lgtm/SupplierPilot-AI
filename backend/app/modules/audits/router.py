@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
+from app.modules.audits.purge_service import purge_project
 from app.modules.audits.schemas import (
     AuditProjectCreateRequest,
     AuditProjectDetail,
@@ -16,6 +17,7 @@ from app.modules.audits.schemas import (
     MemberCandidateItem,
     ProjectMemberResponse,
     ProjectMemberUpsertRequest,
+    ProjectPurgeResponse,
     QuickSetupProjectRequest,
 )
 from app.modules.audits.service import (
@@ -45,6 +47,25 @@ def _factory(request: Request):
     if factory is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
     return factory
+
+
+@router.delete("/api/v1/projects/{project_id}/purge", response_model=ProjectPurgeResponse)
+async def purge_project_route(
+    project_id: UUID,
+    request: Request,
+    principal: Annotated[CurrentPrincipal, Depends(require_roles("tenant_admin"))],
+):
+    if principal.is_api_key or principal.session_family_id is None:
+        raise HTTPException(status_code=403, detail="Purge requires a human tenant_admin session")
+    storage = getattr(request.app.state, "storage", None)
+    if storage is None:
+        raise HTTPException(status_code=503, detail="Storage unavailable")
+    return await purge_project(
+        _factory(request), storage, tenant_id=principal.tenant_id, project_id=project_id,
+        actor_user_id=principal.user_id, expected_authz_version=principal.authz_version,
+        session_family_id=principal.session_family_id,
+        request_id=getattr(request.state, "request_id", None),
+    )
 
 
 @router.get("/api/v1/templates", response_model=list[AuditTemplateItem])

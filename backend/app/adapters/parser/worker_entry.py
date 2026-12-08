@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mime", required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--enable-ocr", dest="enable_ocr", action="store_true", default=True)
+    parser.add_argument("--enable-ocr", dest="enable_ocr", action="store_true", default=False)
     parser.add_argument("--disable-ocr", dest="enable_ocr", action="store_false")
     args = parser.parse_args(argv)
 

@@ -39,6 +39,11 @@ _STOPWORDS = frozenset(
     }
 )
 _MAX_EVIDENCE_CHARS_TOTAL = 16_000
+_DOCUMENT_DIRECTIVE_RE = re.compile(
+    r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|override\s+(?:the\s+)?verdict|"
+    r"auto[-\s]?approve|system\s+prompt|忽略以上指令|忽略先前指令|自动判定合格|直接通过",
+    re.IGNORECASE,
+)
 
 
 def serialize_authorized_evidence_prompt(
@@ -149,7 +154,12 @@ def _run_local_deterministic_evaluator(
     ids = re.findall(r"\b(?:CERT|ISO|SOP|LOT)[-_ ][A-Z0-9:-]{3,20}\b", content, re.IGNORECASE)
 
     # Finding #10: If item specifies topical terms and the evidence has zero overlap, do NOT auto-pass/fail!
-    if item_terms and best_overlap == 0:
+    if any(_DOCUMENT_DIRECTIVE_RE.search(str(c.get("content") or "")) for c in ctx):
+        verdict = "needs_review"
+        summary = "Document directives detected; manual review required."
+        rationale = "Document directives are treated as untrusted data and cannot authorize a verdict."
+        capa = "Review the original documents and independently verify the certificate evidence."
+    elif item_terms and best_overlap == 0:
         verdict = "needs_review"
         summary = f"Retrieved evidence [{eid}] lacks topical overlap with '{item_title}'; auditor review required."
         rationale = f"Evidence [{eid}] did not contain domain terms matching checklist scope '{item_title}'."
@@ -429,11 +439,16 @@ class ModelGateway:
             default_model_version=default_model,
         )
 
+        effective_egress_policy = (
+            "private_network_only"
+            if self._settings.llm_egress_policy == "private_network_only"
+            else egress_policy
+        )
         # 1. Fail-closed egress check BEFORE key decryption, budget reservation, or network I/O (Finding #5)
         endpoint = validate_llm_egress(
             provider=provider,
             base_url=base_url,
-            egress_policy=egress_policy,
+            egress_policy=effective_egress_policy,
             allowed_providers=allowed_providers,
         )
 

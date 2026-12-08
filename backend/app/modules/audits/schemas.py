@@ -126,3 +126,13 @@ class QuickSetupProjectRequest(BaseModel):
             if self.template_id is not None:
                 raise ValueError("Cannot specify both template_id and custom_items simultaneously")
         return self
+
+
+class ProjectPurgeResponse(BaseModel):
+    project_id: UUID
+    deleted_documents: int
+    deleted_versions: int
+    deleted_parses: int
+    deleted_reports: int
+    deleted_storage_objects: int
+    failed_storage_keys: list[str]

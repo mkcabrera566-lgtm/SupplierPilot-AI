@@ -322,9 +322,9 @@ async def start_audit_run(
                     for d in doc_rows
                     if (d["parse_status"] or "pending") != "complete"
                 ]
-                usable = [
-                    d for d in doc_rows if (d["parse_status"] or "pending") in ("complete", "partial")
-                ]
+                pending = any(
+                    (d["parse_status"] or "pending") in ("pending", "running") for d in doc_rows
+                )
                 if payload.readiness_mode == "strict" and not_complete:
                     raise ProblemHTTPException(
                         status_code=409,
@@ -335,11 +335,11 @@ async def start_audit_run(
                         ),
                         code="EVIDENCE_NOT_READY",
                     )
-                if payload.readiness_mode == "allow_degraded" and not usable:
+                if payload.readiness_mode == "allow_degraded" and pending:
                     raise ProblemHTTPException(
                         status_code=409,
                         detail=(
-                            "No linked document has a usable parse (complete/partial); "
+                            "Linked documents are still pending parsing; "
                             "cannot start degraded audit run."
                         ),
                         code="EVIDENCE_NOT_READY",
