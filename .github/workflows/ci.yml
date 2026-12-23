@@ -30,6 +30,8 @@ jobs:
       - run: ruff check app tests
       - run: lint-imports
       - run: pytest tests/unit tests/eval -v
+      - name: Exercise migrations, approval recovery and isolated restore
+        run: python scripts/test_isolated.py -k integration --tb=short
 
   frontend-build:
     runs-on: ubuntu-latest

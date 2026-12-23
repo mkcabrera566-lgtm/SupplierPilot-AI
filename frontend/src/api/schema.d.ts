@@ -713,6 +713,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Purge Project Route */
+        delete: operations["purge_project_route_api_v1_projects__project_id__purge_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/runs": {
         parameters: {
             query?: never;
@@ -2034,9 +2051,11 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "pdf" | "spreadsheet";
+            kind: "pdf" | "spreadsheet" | "docx";
             /** Original Filename */
             original_filename: string;
+            /** Raw Date */
+            raw_date?: string | null;
             /** Sheet Name */
             sheet_name?: string | null;
         };
@@ -2922,6 +2941,26 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+        };
+        /** ProjectPurgeResponse */
+        ProjectPurgeResponse: {
+            /** Deleted Documents */
+            deleted_documents: number;
+            /** Deleted Parses */
+            deleted_parses: number;
+            /** Deleted Reports */
+            deleted_reports: number;
+            /** Deleted Storage Objects */
+            deleted_storage_objects: number;
+            /** Deleted Versions */
+            deleted_versions: number;
+            /** Failed Storage Keys */
+            failed_storage_keys: string[];
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
         };
         /** QuickSetupProjectRequest */
         QuickSetupProjectRequest: {
@@ -4866,6 +4905,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectMemberResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    purge_project_route_api_v1_projects__project_id__purge_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPurgeResponse"];
                 };
             };
             /** @description Validation Error */

@@ -63,7 +63,8 @@ class CertificateConflictEvidence(BaseModel):
     document_version_id: UUID
     original_filename: str
     expiry_date: str
-    kind: Literal["pdf", "spreadsheet"]
+    kind: Literal["pdf", "spreadsheet", "docx"]
+    raw_date: str | None = None
     anchor: dict | None = None
     sheet_name: str | None = None
     cell: str | None = None

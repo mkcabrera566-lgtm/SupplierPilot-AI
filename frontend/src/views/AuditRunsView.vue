@@ -31,8 +31,8 @@ const findings = ref<RunFindingItem[]>([])
 type ConflictSource = NonNullable<AuditRunDetailResponse['certificate_conflicts']>[number]['evidence'][number]
 const conflictSource = ref<ConflictSource | null>(null)
 const conflictDialog = ref(false)
-const cellValue = ref<string | null>(null)
-const cellError = ref(false)
+const sourceValue = ref<string | null>(null)
+const sourceError = ref(false)
 
 const plainWarnings = computed(() => {
   const structured = new Set(runDetail.value?.certificate_conflicts?.map((c) => c.message))
@@ -44,28 +44,46 @@ watch(selectedRunId, () => {
   conflictSource.value = null
 })
 
+function sourceLocation(source: ConflictSource) {
+  if (source.kind === 'docx') return '正文第 ' + (Number(source.anchor?.paragraph_index) + 1) + ' 段'
+  if (source.kind === 'pdf') return '第 ' + source.anchor?.page + ' 页'
+  return source.sheet_name + '!' + source.cell
+}
+
 async function openConflictSource(source: ConflictSource) {
   conflictSource.value = source
   conflictDialog.value = true
-  cellValue.value = null
-  cellError.value = false
-  if (source.kind !== 'spreadsheet' || !source.sheet_name || !source.cell) return
+  sourceValue.value = null
+  sourceError.value = false
+  if (source.kind === 'pdf') return
   try {
-    const match = /^([A-Z]+)([1-9]\d*)$/.exec(source.cell)
-    if (!match) throw new Error('Invalid cell')
-    const col = [...match[1]].reduce((acc, letter) => acc * 26 + letter.charCodeAt(0) - 64, 0) - 1
-    const row = Number(match[2]) - 1
     const structure = await apiFetch<ParsedStructureResponse>(
       `/api/v1/documents/${source.document_id}/versions/${source.document_version_id}/parsed-structure`,
     )
     if (conflictSource.value !== source || !conflictDialog.value) return
+    const docs = runDetail.value?.frozen_manifest?.documents as { version_id?: string; parse_id?: string }[] | undefined
+    const frozen = docs?.find(d => d.version_id === source.document_version_id)
+    if (!frozen?.parse_id || structure.parse_id !== frozen.parse_id) throw new Error('Parse changed')
+    const rawDate = source.raw_date ?? source.expiry_date
+    if (source.kind === 'docx') {
+      const path = source.anchor?.structure_path
+      const block = structure.chunks?.find(c => c.provenance.structure_path === path && c.provenance.chunk_role !== 'child')
+      if (!path || !block?.content.includes(rawDate)) throw new Error('Paragraph unavailable')
+      sourceValue.value = block.content
+      return
+    }
+    if (!source.sheet_name || !source.cell) throw new Error('Missing cell')
+    const match = /^([A-Z]+)([1-9]\d*)$/.exec(source.cell)
+    if (!match) throw new Error('Invalid cell')
+    const col = [...match[1]].reduce((acc, letter) => acc * 26 + letter.charCodeAt(0) - 64, 0) - 1
+    const row = Number(match[2]) - 1
     const sheet = structure.tables?.find((t) => t.sheet_name === source.sheet_name)
     const cells = (sheet?.cells || []) as Array<{ row: number; col: number; text?: string }>
     const found = cells.find((c) => c.row === row && c.col === col)
-    if (found?.text?.trim() !== source.expiry_date) throw new Error('Cell could not be verified')
-    cellValue.value = found.text
+    if (found?.text?.trim() !== rawDate) throw new Error('Cell could not be verified')
+    sourceValue.value = found.text
   } catch {
-    if (conflictSource.value === source && conflictDialog.value) cellError.value = true
+    if (conflictSource.value === source && conflictDialog.value) sourceError.value = true
   }
 }
 
@@ -810,12 +828,18 @@ onBeforeUnmount(disconnectStream)
               </div>
               <div v-for="conflict in runDetail.certificate_conflicts" :key="conflict.certificate_id" class="mt-2">
                 <div class="font-medium">证书 {{ conflict.certificate_id }}：到期日不一致</div>
-                <div v-for="source in conflict.evidence" :key="`${source.document_version_id}:${source.expiry_date}`">
-                  <el-button size="small" text @click="openConflictSource(source)">
-                    {{ source.original_filename }} ·
-                    {{ source.kind === 'pdf' ? `第 ${source.anchor?.page} 页` : `${source.sheet_name}!${source.cell}` }}
-                    · {{ source.expiry_date }}
-                  </el-button>
+                <div class="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                  <button
+                    v-for="source in conflict.evidence"
+                    :key="[source.document_version_id, source.expiry_date].join('/')"
+                    type="button"
+                    class="min-w-0 rounded-lg border border-amber-200 bg-white p-3 text-left text-slate-800 hover:border-teal-600 focus-visible:outline-teal-600"
+                    @click="openConflictSource(source)"
+                  >
+                    <span class="block truncate text-xs" :title="source.original_filename">{{ source.original_filename }}</span>
+                    <strong class="my-1 block text-lg tabular-nums">{{ source.expiry_date }}</strong>
+                    <span class="text-xs text-teal-800">{{ sourceLocation(source) }} · 查看原文 ↗</span>
+                  </button>
                 </div>
               </div>
               <div v-for="(w, i) in plainWarnings" :key="i">• {{ w }}</div>
@@ -1161,10 +1185,11 @@ onBeforeUnmount(disconnectStream)
     </template>
     <template v-else-if="conflictSource">
       <div class="font-medium">{{ conflictSource.original_filename }}</div>
-      <div>{{ conflictSource.sheet_name }}!{{ conflictSource.cell }}</div>
-      <div v-if="cellError" role="alert">未能从当前解析结果核实该单元格，或没有访问权限。</div>
-      <div v-else-if="cellValue !== null" class="sp-notice sp-notice-warning mt-2">{{ cellValue }}</div>
-      <div v-else>正在读取原始单元格…</div>
+      <div v-if="conflictSource.kind === 'docx'">正文第 {{ Number(conflictSource.anchor?.paragraph_index) + 1 }} 段</div>
+      <div v-else>{{ conflictSource.sheet_name }}!{{ conflictSource.cell }}</div>
+      <div v-if="sourceError" role="alert">原文无法核实。请检查解析版本是否变化、证据位置和访问权限。</div>
+      <div v-else-if="sourceValue !== null" class="sp-notice sp-notice-warning mt-2">{{ sourceValue }}</div>
+      <div v-else>正在读取原文…</div>
     </template>
   </el-dialog>
 </template>

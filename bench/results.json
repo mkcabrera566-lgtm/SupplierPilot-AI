@@ -1,0 +1,940 @@
+{
+  "scores": {
+    "FP": 0,
+    "FN": 3,
+    "TP": 12,
+    "TN": 9,
+    "invalid_accepted": 0,
+    "pdf_total": 24,
+    "pdf_correct": 24,
+    "xlsx_total": 24,
+    "xlsx_correct": 24,
+    "docx_total": 21,
+    "docx_correct": 18,
+    "located": 66,
+    "extracted": 66
+  },
+  "cases": [
+    {
+      "case": 0,
+      "scenario": "ledger_differs",
+      "expected": {
+        "pdf": [
+          "QMS-8812",
+          "2027-03-01"
+        ],
+        "xlsx": [
+          "QMS-8812",
+          "2026-03-01"
+        ],
+        "docx": [
+          "QMS-8812",
+          "2027-03-01"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8812",
+          "2027-03-01"
+        ],
+        "pdf": [
+          "QMS-8812",
+          "2027-03-01"
+        ],
+        "xlsx": [
+          "QMS-8812",
+          "2026-03-01"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C5"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8812"
+      ]
+    },
+    {
+      "case": 1,
+      "scenario": "letter_differs",
+      "expected": {
+        "pdf": [
+          "QMS-8813",
+          "2027-03-02"
+        ],
+        "xlsx": [
+          "QMS-8813",
+          "2027-03-02"
+        ],
+        "docx": [
+          "QMS-8813",
+          "2028-03-02"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8813",
+          "2028-03-02"
+        ],
+        "pdf": [
+          "QMS-8813",
+          "2027-03-02"
+        ],
+        "xlsx": [
+          "QMS-8813",
+          "2027-03-02"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C6"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8813"
+      ]
+    },
+    {
+      "case": 2,
+      "scenario": "same",
+      "expected": {
+        "pdf": [
+          "QMS-8814",
+          "2027-03-03"
+        ],
+        "xlsx": [
+          "QMS-8814",
+          "2027-03-03"
+        ],
+        "docx": [
+          "QMS-8814",
+          "2027-03-03"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8814",
+          "2027-03-03"
+        ],
+        "pdf": [
+          "QMS-8814",
+          "2027-03-03"
+        ],
+        "xlsx": [
+          "QMS-8814",
+          "2027-03-03"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C7"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 3,
+      "scenario": "different_id",
+      "expected": {
+        "pdf": [
+          "QMS-8815",
+          "2027-03-04"
+        ],
+        "xlsx": [
+          "ALT-103",
+          "2026-03-04"
+        ],
+        "docx": [
+          "QMS-8815",
+          "2027-03-04"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8815",
+          "2027-03-04"
+        ],
+        "pdf": [
+          "QMS-8815",
+          "2027-03-04"
+        ],
+        "xlsx": [
+          "ALT-103",
+          "2026-03-04"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C8"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 4,
+      "scenario": "all_different",
+      "expected": {
+        "pdf": [
+          "QMS-8816",
+          "2027-03-05"
+        ],
+        "xlsx": [
+          "QMS-8816",
+          "2026-03-05"
+        ],
+        "docx": [
+          "QMS-8816",
+          "2028-03-05"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8816",
+          "2028-03-05"
+        ],
+        "pdf": [
+          "QMS-8816",
+          "2027-03-05"
+        ],
+        "xlsx": [
+          "QMS-8816",
+          "2026-03-05"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C5"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8816"
+      ]
+    },
+    {
+      "case": 5,
+      "scenario": "invalid_date",
+      "expected": {
+        "pdf": [
+          "QMS-8817",
+          "2027-03-06"
+        ],
+        "xlsx": [
+          "QMS-8817",
+          "2027-03-06"
+        ],
+        "docx": null
+      },
+      "actual": {
+        "pdf": [
+          "QMS-8817",
+          "2027-03-06"
+        ],
+        "xlsx": [
+          "QMS-8817",
+          "2027-03-06"
+        ]
+      },
+      "locations": {
+        "pdf": 1,
+        "xlsx": "C6"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 6,
+      "scenario": "alternate_label",
+      "expected": {
+        "pdf": [
+          "QMS-8818",
+          "2027-03-07"
+        ],
+        "xlsx": [
+          "QMS-8818",
+          "2027-03-07"
+        ],
+        "docx": [
+          "QMS-8818",
+          "2028-03-07"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8818",
+          "2028-03-07"
+        ],
+        "pdf": [
+          "QMS-8818",
+          "2027-03-07"
+        ],
+        "xlsx": [
+          "QMS-8818",
+          "2027-03-07"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C7"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8818"
+      ]
+    },
+    {
+      "case": 7,
+      "scenario": "split_paragraph",
+      "expected": {
+        "pdf": [
+          "QMS-8819",
+          "2027-03-08"
+        ],
+        "xlsx": [
+          "QMS-8819",
+          "2027-03-08"
+        ],
+        "docx": [
+          "QMS-8819",
+          "2028-03-08"
+        ]
+      },
+      "actual": {
+        "pdf": [
+          "QMS-8819",
+          "2027-03-08"
+        ],
+        "xlsx": [
+          "QMS-8819",
+          "2027-03-08"
+        ]
+      },
+      "locations": {
+        "pdf": 1,
+        "xlsx": "C8"
+      },
+      "conflict": true,
+      "detected": []
+    },
+    {
+      "case": 8,
+      "scenario": "ledger_differs",
+      "expected": {
+        "pdf": [
+          "QMS-8820",
+          "2027-03-09"
+        ],
+        "xlsx": [
+          "QMS-8820",
+          "2026-03-09"
+        ],
+        "docx": [
+          "QMS-8820",
+          "2027-03-09"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8820",
+          "2027-03-09"
+        ],
+        "pdf": [
+          "QMS-8820",
+          "2027-03-09"
+        ],
+        "xlsx": [
+          "QMS-8820",
+          "2026-03-09"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C5"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8820"
+      ]
+    },
+    {
+      "case": 9,
+      "scenario": "letter_differs",
+      "expected": {
+        "pdf": [
+          "QMS-8821",
+          "2027-03-10"
+        ],
+        "xlsx": [
+          "QMS-8821",
+          "2027-03-10"
+        ],
+        "docx": [
+          "QMS-8821",
+          "2028-03-10"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8821",
+          "2028-03-10"
+        ],
+        "pdf": [
+          "QMS-8821",
+          "2027-03-10"
+        ],
+        "xlsx": [
+          "QMS-8821",
+          "2027-03-10"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C6"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8821"
+      ]
+    },
+    {
+      "case": 10,
+      "scenario": "same",
+      "expected": {
+        "pdf": [
+          "QMS-8822",
+          "2027-03-11"
+        ],
+        "xlsx": [
+          "QMS-8822",
+          "2027-03-11"
+        ],
+        "docx": [
+          "QMS-8822",
+          "2027-03-11"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8822",
+          "2027-03-11"
+        ],
+        "pdf": [
+          "QMS-8822",
+          "2027-03-11"
+        ],
+        "xlsx": [
+          "QMS-8822",
+          "2027-03-11"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C7"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 11,
+      "scenario": "different_id",
+      "expected": {
+        "pdf": [
+          "QMS-8823",
+          "2027-03-12"
+        ],
+        "xlsx": [
+          "ALT-111",
+          "2026-03-12"
+        ],
+        "docx": [
+          "QMS-8823",
+          "2027-03-12"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8823",
+          "2027-03-12"
+        ],
+        "pdf": [
+          "QMS-8823",
+          "2027-03-12"
+        ],
+        "xlsx": [
+          "ALT-111",
+          "2026-03-12"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C8"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 12,
+      "scenario": "all_different",
+      "expected": {
+        "pdf": [
+          "QMS-8824",
+          "2027-03-13"
+        ],
+        "xlsx": [
+          "QMS-8824",
+          "2026-03-13"
+        ],
+        "docx": [
+          "QMS-8824",
+          "2028-03-13"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8824",
+          "2028-03-13"
+        ],
+        "pdf": [
+          "QMS-8824",
+          "2027-03-13"
+        ],
+        "xlsx": [
+          "QMS-8824",
+          "2026-03-13"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C5"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8824"
+      ]
+    },
+    {
+      "case": 13,
+      "scenario": "invalid_date",
+      "expected": {
+        "pdf": [
+          "QMS-8825",
+          "2027-03-14"
+        ],
+        "xlsx": [
+          "QMS-8825",
+          "2027-03-14"
+        ],
+        "docx": null
+      },
+      "actual": {
+        "pdf": [
+          "QMS-8825",
+          "2027-03-14"
+        ],
+        "xlsx": [
+          "QMS-8825",
+          "2027-03-14"
+        ]
+      },
+      "locations": {
+        "pdf": 1,
+        "xlsx": "C6"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 14,
+      "scenario": "alternate_label",
+      "expected": {
+        "pdf": [
+          "QMS-8826",
+          "2027-03-15"
+        ],
+        "xlsx": [
+          "QMS-8826",
+          "2027-03-15"
+        ],
+        "docx": [
+          "QMS-8826",
+          "2028-03-15"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8826",
+          "2028-03-15"
+        ],
+        "pdf": [
+          "QMS-8826",
+          "2027-03-15"
+        ],
+        "xlsx": [
+          "QMS-8826",
+          "2027-03-15"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C7"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8826"
+      ]
+    },
+    {
+      "case": 15,
+      "scenario": "split_paragraph",
+      "expected": {
+        "pdf": [
+          "QMS-8827",
+          "2027-03-16"
+        ],
+        "xlsx": [
+          "QMS-8827",
+          "2027-03-16"
+        ],
+        "docx": [
+          "QMS-8827",
+          "2028-03-16"
+        ]
+      },
+      "actual": {
+        "pdf": [
+          "QMS-8827",
+          "2027-03-16"
+        ],
+        "xlsx": [
+          "QMS-8827",
+          "2027-03-16"
+        ]
+      },
+      "locations": {
+        "pdf": 1,
+        "xlsx": "C8"
+      },
+      "conflict": true,
+      "detected": []
+    },
+    {
+      "case": 16,
+      "scenario": "ledger_differs",
+      "expected": {
+        "pdf": [
+          "QMS-8828",
+          "2027-03-17"
+        ],
+        "xlsx": [
+          "QMS-8828",
+          "2026-03-17"
+        ],
+        "docx": [
+          "QMS-8828",
+          "2027-03-17"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8828",
+          "2027-03-17"
+        ],
+        "pdf": [
+          "QMS-8828",
+          "2027-03-17"
+        ],
+        "xlsx": [
+          "QMS-8828",
+          "2026-03-17"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C5"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8828"
+      ]
+    },
+    {
+      "case": 17,
+      "scenario": "letter_differs",
+      "expected": {
+        "pdf": [
+          "QMS-8829",
+          "2027-03-18"
+        ],
+        "xlsx": [
+          "QMS-8829",
+          "2027-03-18"
+        ],
+        "docx": [
+          "QMS-8829",
+          "2028-03-18"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8829",
+          "2028-03-18"
+        ],
+        "pdf": [
+          "QMS-8829",
+          "2027-03-18"
+        ],
+        "xlsx": [
+          "QMS-8829",
+          "2027-03-18"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C6"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8829"
+      ]
+    },
+    {
+      "case": 18,
+      "scenario": "same",
+      "expected": {
+        "pdf": [
+          "QMS-8830",
+          "2027-03-19"
+        ],
+        "xlsx": [
+          "QMS-8830",
+          "2027-03-19"
+        ],
+        "docx": [
+          "QMS-8830",
+          "2027-03-19"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8830",
+          "2027-03-19"
+        ],
+        "pdf": [
+          "QMS-8830",
+          "2027-03-19"
+        ],
+        "xlsx": [
+          "QMS-8830",
+          "2027-03-19"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C7"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 19,
+      "scenario": "different_id",
+      "expected": {
+        "pdf": [
+          "QMS-8831",
+          "2027-03-20"
+        ],
+        "xlsx": [
+          "ALT-119",
+          "2026-03-20"
+        ],
+        "docx": [
+          "QMS-8831",
+          "2027-03-20"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8831",
+          "2027-03-20"
+        ],
+        "pdf": [
+          "QMS-8831",
+          "2027-03-20"
+        ],
+        "xlsx": [
+          "ALT-119",
+          "2026-03-20"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C8"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 20,
+      "scenario": "all_different",
+      "expected": {
+        "pdf": [
+          "QMS-8832",
+          "2027-03-01"
+        ],
+        "xlsx": [
+          "QMS-8832",
+          "2026-03-01"
+        ],
+        "docx": [
+          "QMS-8832",
+          "2028-03-01"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8832",
+          "2028-03-01"
+        ],
+        "pdf": [
+          "QMS-8832",
+          "2027-03-01"
+        ],
+        "xlsx": [
+          "QMS-8832",
+          "2026-03-01"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C5"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8832"
+      ]
+    },
+    {
+      "case": 21,
+      "scenario": "invalid_date",
+      "expected": {
+        "pdf": [
+          "QMS-8833",
+          "2027-03-02"
+        ],
+        "xlsx": [
+          "QMS-8833",
+          "2027-03-02"
+        ],
+        "docx": null
+      },
+      "actual": {
+        "pdf": [
+          "QMS-8833",
+          "2027-03-02"
+        ],
+        "xlsx": [
+          "QMS-8833",
+          "2027-03-02"
+        ]
+      },
+      "locations": {
+        "pdf": 1,
+        "xlsx": "C6"
+      },
+      "conflict": false,
+      "detected": []
+    },
+    {
+      "case": 22,
+      "scenario": "alternate_label",
+      "expected": {
+        "pdf": [
+          "QMS-8834",
+          "2027-03-03"
+        ],
+        "xlsx": [
+          "QMS-8834",
+          "2027-03-03"
+        ],
+        "docx": [
+          "QMS-8834",
+          "2028-03-03"
+        ]
+      },
+      "actual": {
+        "docx": [
+          "QMS-8834",
+          "2028-03-03"
+        ],
+        "pdf": [
+          "QMS-8834",
+          "2027-03-03"
+        ],
+        "xlsx": [
+          "QMS-8834",
+          "2027-03-03"
+        ]
+      },
+      "locations": {
+        "docx": "body.p[1]",
+        "pdf": 1,
+        "xlsx": "C7"
+      },
+      "conflict": true,
+      "detected": [
+        "QMS-8834"
+      ]
+    },
+    {
+      "case": 23,
+      "scenario": "split_paragraph",
+      "expected": {
+        "pdf": [
+          "QMS-8835",
+          "2027-03-04"
+        ],
+        "xlsx": [
+          "QMS-8835",
+          "2027-03-04"
+        ],
+        "docx": [
+          "QMS-8835",
+          "2028-03-04"
+        ]
+      },
+      "actual": {
+        "pdf": [
+          "QMS-8835",
+          "2027-03-04"
+        ],
+        "xlsx": [
+          "QMS-8835",
+          "2027-03-04"
+        ]
+      },
+      "locations": {
+        "pdf": 1,
+        "xlsx": "C8"
+      },
+      "conflict": true,
+      "detected": []
+    }
+  ]
+}

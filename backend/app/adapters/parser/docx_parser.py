@@ -10,6 +10,7 @@ from pathlib import Path
 
 from docx import Document
 from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 
 from app.modules.documents.ooxml_guard import validate_ooxml_archive
 from app.modules.documents.ports.parser import (
@@ -21,7 +22,7 @@ from app.modules.documents.ports.parser import (
 )
 
 PARSER_NAME = "supplierpilot-docx-parser"
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.1.0"
 
 
 def _cell_grid_span(tc) -> int:
@@ -91,7 +92,7 @@ def parse_docx(file_path: Path, *, document_sha256: str) -> ParsedDocument:
     for child in body:
         tag = child.tag
         if tag == qn("w:p"):
-            txt = "".join(child.itertext()).strip()
+            txt = Paragraph(child, doc).text.strip()
             style_el = child.find("./w:pPr/w:pStyle", child.nsmap) if hasattr(child, "nsmap") else None
             style_name = ""
             if style_el is not None:
@@ -151,9 +152,7 @@ def parse_docx(file_path: Path, *, document_sha256: str) -> ParsedDocument:
                     cspan = _cell_grid_span(tc)
                     vstate = _cell_vmerge_state(tc)
                     cell_text = "\n".join(
-                        "".join(p.itertext()).strip()
-                        for p in tc.findall(qn("w:p"))
-                        if "".join(p.itertext()).strip()
+                        text for p in tc.findall(qn("w:p")) if (text := Paragraph(p, doc).text.strip())
                     ).strip()
 
                     if vstate == "continue" and c_idx in vmerge_anchors:

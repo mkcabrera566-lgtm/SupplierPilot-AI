@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>供应商复核工作台 · SupplierPilot AI</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="cases.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <strong
+          ><svg
+            width="31"
+            height="34"
+            viewBox="0 0 32 34"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path d="M16 1 30 6v10q0 11-14 17Q2 27 2 16V6Z" fill="#42dac2" />
+            <path
+              d="m9 16 5 5 10-11"
+              stroke="#102543"
+              stroke-width="3.5"
+            /></svg
+          >SupplierPilot <b>AI</b></strong
+        >
+        <span class="section">供应商审核</span>
+        <span class="spacer"></span
+        ><span class="sandbox">模拟数据 · 离线演示</span>
+        <button id="reset">↻　重置</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="bar heading">
+        <div>
+          <small>QUALITY MANAGEMENT　/　ISO 9001</small>
+          <h1>资质复核工作台</h1>
+        </div>
+        <div id="progress"></div>
+      </div>
+      <div class="layout">
+        <aside>
+          <div class="bar">
+            <h2>审核队列</h2>
+            <span class="spacer"></span><span id="count"></span>
+          </div>
+          <nav aria-label="模拟案例"></nav>
+        </aside>
+        <section>
+          <div class="bar title">
+            <h2 id="name"></h2>
+            <span class="spacer"></span><span id="status"></span>
+          </div>
+          <div id="notice" role="status"></div>
+          <div class="bar sub">
+            <h3>到期日比对</h3>
+            <span>点击材料查看原文</span>
+          </div>
+          <div id="sources"></div>
+          <div class="paper">
+            <div id="location" class="bar"></div>
+            <div id="excerpt" aria-live="polite"></div>
+          </div>
+          <div class="review">
+            <div class="bar">
+              <h3>人工复核</h3>
+              <span class="spacer"></span><span id="checked"></span>
+            </div>
+            <div id="decision" aria-live="polite"></div>
+          </div>
+        </section>
+      </div>
+      <footer>
+        使用 Python
+        解析生成的模拟材料快照，原文按文本重排。复核仅在当前页面模拟，刷新后清空。请勿输入真实业务信息。
+      </footer>
+    </main>
+  </body>
+</html>

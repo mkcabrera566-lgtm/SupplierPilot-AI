@@ -2388,7 +2388,8 @@
           "kind": {
             "enum": [
               "pdf",
-              "spreadsheet"
+              "spreadsheet",
+              "docx"
             ],
             "title": "Kind",
             "type": "string"
@@ -2396,6 +2397,17 @@
           "original_filename": {
             "title": "Original Filename",
             "type": "string"
+          },
+          "raw_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Date"
           },
           "sheet_name": {
             "anyOf": [

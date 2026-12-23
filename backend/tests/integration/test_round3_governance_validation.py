@@ -20,6 +20,7 @@ from app.main import create_app
 async def test_round3_governance_egress_validation_and_api_key_project_check(tmp_path: Path):
     settings = Settings(
         _env_file=Path(__file__).resolve().parents[3] / ".env",
+        llm_egress_policy="allow_configured",  # Exercise tenant validation below the deployment gate.
         storage_backend="localfs",
         storage_local_path=str(tmp_path / "storage"),
     )

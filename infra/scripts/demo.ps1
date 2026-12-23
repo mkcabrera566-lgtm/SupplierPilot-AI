@@ -7,7 +7,7 @@
   idempotently seeds demo-corp accounts, and honestly verifies backend readiness.
 #>
 param(
-  [string]$DemoPassword = "Dev-xQ8jyYXIyifkEVTs!",
+  [string]$DemoPassword = "",
   [switch]$PrepareOnly
 )
 
@@ -39,8 +39,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "==> [3/4] Seeding local demo-corp tenant & accounts (idempotent)..." -ForegroundColor Cyan
-$env:SEED_DEV_PASSWORD = $DemoPassword
-& $VenvPython -m app.cli seed-dev
+$PreviousSeedPassword = $env:SEED_DEV_PASSWORD
+try {
+  $env:SEED_DEV_PASSWORD = $DemoPassword
+  & $VenvPython -m app.cli seed-dev
+} finally {
+  $env:SEED_DEV_PASSWORD = $PreviousSeedPassword
+}
 if ($LASTEXITCODE -ne 0) {
   Write-Error "Seed failed (exit code $LASTEXITCODE)."
   exit $LASTEXITCODE
@@ -76,4 +81,3 @@ if ($ApiReady) {
 }
 Write-Host "  Tenant Slug  : demo-corp"
 Write-Host "  Accounts     : admin@demo.local | auditor@demo.local | reviewer@demo.local"
-Write-Host "  Password     : $DemoPassword"

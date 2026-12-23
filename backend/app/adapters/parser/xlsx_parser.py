@@ -13,6 +13,7 @@ import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime, time
 from pathlib import Path
 
 import openpyxl
@@ -33,7 +34,7 @@ from app.modules.documents.ports.parser import (
 )
 
 PARSER_NAME = "supplierpilot-excel-parser"
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.1.0"
 
 _EXCEL_ERRORS = frozenset({"#DIV/0!", "#N/A", "#NAME?", "#NULL!", "#NUM!", "#REF!", "#VALUE!", "#GETTING_DATA"})
 _MAX_SHEETS = 100
@@ -221,6 +222,7 @@ def parse_xlsx(file_path: Path, *, document_sha256: str) -> ParsedDocument:
             cell_provenances: list[dict] = []
             display_rows: list[list[str]] = []
             text_lines: list[str] = []
+            physical_rows: list[int] = []
 
             iter_f = ws_f.iter_rows(values_only=True)
             iter_c = ws_c.iter_rows(values_only=True)
@@ -236,6 +238,7 @@ def parse_xlsx(file_path: Path, *, document_sha256: str) -> ParsedDocument:
                 row_len = min(max(len(raw_row_f), len(raw_row_c)), _MAX_COLS_PER_SHEET)
                 max_cols_seen = max(max_cols_seen, row_len)
                 row_display: list[str] = []
+                non_empty: list[str] = []
                 row_has_data = False
 
                 for col_idx in range(1, row_len + 1):
@@ -266,7 +269,11 @@ def parse_xlsx(file_path: Path, *, document_sha256: str) -> ParsedDocument:
                         if val_f is None:
                             raw_str = None
                         else:
-                            raw_str = str(val_f)
+                            raw_str = (
+                                val_f.date().isoformat()
+                                if isinstance(val_f, datetime) and val_f.time() == time.min
+                                else str(val_f)
+                            )
 
                     if is_anchor:
                         anchor_values[(row_idx, col_idx)] = raw_str
@@ -314,11 +321,17 @@ def parse_xlsx(file_path: Path, *, document_sha256: str) -> ParsedDocument:
                             )
                         )
                     row_display.append(derived_display or "")
+                    if derived_display:
+                        # Escape row delimiters and exclude formula caches from exact matches.
+                        value = " ".join(derived_display.splitlines()).replace("|", "｜")
+                        if formula_expr:
+                            value = "[formula] " + value
+                        non_empty.append(f"{get_column_letter(col_idx)}{row_idx}={value}")
 
                 if row_has_data:
                     display_rows.append(row_display)
-                    non_empty = [f"{get_column_letter(i + 1)}{row_idx}={v}" for i, v in enumerate(row_display) if v]
                     if non_empty:
+                        physical_rows.append(row_idx)
                         text_lines.append(" | ".join(non_empty))
 
             headers = display_rows[0] if display_rows else []
@@ -370,8 +383,8 @@ def parse_xlsx(file_path: Path, *, document_sha256: str) -> ParsedDocument:
                 last_col_letter = get_column_letter(max(max_cols_seen, 1))
                 for start_i in range(0, len(text_lines), row_window):
                     slice_lines = text_lines[start_i : start_i + row_window]
-                    r_start = start_i + 1
-                    r_end = start_i + len(slice_lines)
+                    r_start = physical_rows[start_i]
+                    r_end = physical_rows[start_i + len(slice_lines) - 1]
                     cell_range = f"A{r_start}:{last_col_letter}{r_end}"
                     blocks.append(
                         ParsedBlock(

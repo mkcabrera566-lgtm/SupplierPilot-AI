@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -10,6 +11,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 from app.core.config import Settings
 from app.main import create_app
@@ -60,7 +63,9 @@ async def test_metrics_internal_only_and_low_cardinality(tmp_path: Path):
 
 def test_real_pg_backup_and_isolated_restore_drill(tmp_path: Path):
     """Execute a REAL pg_dump -Fc + isolated pg_restore + SHA-256 manifest verification against live PG16."""
-    container = "supplierpilot-ai-postgres-1"
+    container = os.getenv('SP_TEST_PG_CONTAINER')
+    if not container:
+        pytest.skip('Requires an isolated PostgreSQL container')
     probe = subprocess.run(
         ["docker", "inspect", "-f", "{{.State.Running}}", container],
         capture_output=True,
@@ -166,7 +171,8 @@ def test_real_pg_backup_and_isolated_restore_drill(tmp_path: Path):
         )
         rto_s = time.perf_counter() - t_restore_start
 
-        assert rev == "0013_api_key_live_authz"
+        config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+        assert rev == ScriptDirectory.from_config(config).get_current_head()
         assert rls_count >= 35
         assert hashlib.sha256(dump_path.read_bytes()).hexdigest() == dump_sha
         assert hashlib.sha256(obj_path.read_bytes()).hexdigest() == expected_obj_sha

@@ -91,11 +91,22 @@ def build_audit_graph_v1(callbacks: AuditGraphCallbacks, *, checkpointer):
                 "content_digest_hex": state["content_digest_hex"],
             }
         )
+        # The worker verifies database ownership and supersession before resuming.
+        # Never fill missing decision fields from a potentially superseded checkpoint.
+        if (
+            not isinstance(decision_payload, dict)
+            or decision_payload.get("decision") not in ("approve", "approve_with_edits", "reject")
+            or not decision_payload.get("decision_id")
+            or not decision_payload.get("approval_request_id")
+            or type(decision_payload.get("gate_revision")) is not int
+            or decision_payload["gate_revision"] < state["gate_revision"]
+        ):
+            raise ValueError("Incomplete or stale approval decision")
         return {
-            "decision": str(decision_payload.get("decision", "")),
-            "decision_id": str(decision_payload.get("decision_id", "")),
-            "approved_gate_revision": int(decision_payload.get("gate_revision") or state["gate_revision"]),
-            "approved_request_id": str(decision_payload.get("approval_request_id") or state["approval_request_id"]),
+            "decision": decision_payload["decision"],
+            "decision_id": str(decision_payload["decision_id"]),
+            "approved_gate_revision": decision_payload["gate_revision"],
+            "approved_request_id": str(decision_payload["approval_request_id"]),
         }
 
     def finalize_report_node(state: AuditGraphState) -> dict:
@@ -104,8 +115,8 @@ def build_audit_graph_v1(callbacks: AuditGraphCallbacks, *, checkpointer):
             {
                 "decision": state.get("decision"),
                 "decision_id": state.get("decision_id"),
-                "approved_gate_revision": state.get("approved_gate_revision") or state.get("gate_revision"),
-                "approved_request_id": state.get("approved_request_id") or state.get("approval_request_id"),
+                "approved_gate_revision": state["approved_gate_revision"],
+                "approved_request_id": state["approved_request_id"],
             },
         )
 
