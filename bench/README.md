@@ -47,4 +47,4 @@ git diff -- ../bench/results.json ../demo/cases.js
 
 ## 浏览器回归
 
-在根目录使用已安装 Playwright 和 Chromium 的 Node 环境执行 `node bench/browser.cjs`。可在独立临时目录安装 Playwright，将 NODE_PATH 指向其 node_modules。加 `--screenshots` 会更新三张演示图。脚本在 1440 和 390 像素宽度逐项检查提交条件、通过与退回、JSON 下载、重置、页面溢出和浏览器报错。
+在根目录使用已安装 Playwright 和 Chromium 的 Node 环境执行 `node bench/browser.cjs`。可在独立临时目录安装 Playwright，将 NODE_PATH 指向其 node_modules。加 `--online` 验证公开的 GitHub Pages 演示。加 `--screenshots` 会更新三张演示图。脚本在 1440 和 390 像素宽度逐项检查提交条件、通过与退回、JSON 下载、重置、页面溢出和浏览器报错。

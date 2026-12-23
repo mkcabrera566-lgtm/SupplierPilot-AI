@@ -13,7 +13,9 @@ const assert = require("node:assert/strict");
         if (m.type() === "error") errors.push(m.text());
       });
       await page.goto(
-        require("node:url").pathToFileURL("demo/index.html").href,
+        process.argv.includes("--online")
+          ? "https://mkcabrera566-lgtm.github.io/SupplierPilot-AI/"
+          : require("node:url").pathToFileURL("demo/index.html").href,
       );
       page.setDefaultTimeout(3000);
       await page.waitForSelector("#submit");

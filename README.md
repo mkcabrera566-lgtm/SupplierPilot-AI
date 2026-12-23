@@ -1,8 +1,10 @@
 # SupplierPilot AI
 
+**[在线体验 SupplierPilot AI ↗](https://mkcabrera566-lgtm.github.io/SupplierPilot-AI/)** · 免登录，无需 API Key，使用模拟数据
+
 **核对供应商资质，定位冲突原文，交给独立复核员签批。** 同一张证书，PDF 写着 2027 年到期，Excel 却登记为 2026 年。系统把它们与 Word 确认函按证书编号关联，展示日期和原文位置，保留审批人、材料版本及报告记录。
 
-[免登录演示文件](demo/index.html) · [评测与失败样本](bench/README.md) · [架构与审批恢复](docs/review-architecture.md) · [手机截图](docs/images/mobile.png) · [本地服务](#本地服务)
+[一分钟演示](#一分钟演示) · [评测与失败样本](bench/README.md) · [架构与审批恢复](docs/review-architecture.md) · [手机截图](docs/images/mobile.png) · [本地服务](#本地服务)
 
 Python 3.12 · FastAPI · LangGraph · PostgreSQL 16 / pgvector · Redis 7 · Vue 3 · TypeScript
 
@@ -10,13 +12,13 @@ Python 3.12 · FastAPI · LangGraph · PostgreSQL 16 / pgvector · Redis 7 · Vu
 
 ## 一分钟演示
 
-下载或克隆后双击 `demo/index.html`，无需安装、账号或 API Key。也可在仓库根目录运行 `python -m http.server 8792 --bind 127.0.0.1 --directory demo`，打开 [本机演示](http://127.0.0.1:8792/)。
+打开 [GitHub Pages 演示](https://mkcabrera566-lgtm.github.io/SupplierPilot-AI/)，或下载仓库后双击 `demo/index.html`，无需安装、账号或 API Key。也可在仓库根目录运行 `python -m http.server 8792 --bind 127.0.0.1 --directory demo`，打开 [本机演示](http://127.0.0.1:8792/)。
 
 1. 选择「恒屿精密制造」，查看台账 C5 和 Word 正文第 2 段，对照 PDF 第 1 页。
 2. 看完三份原文后填入建议，选择「退回补证」，下载 JSON 复核记录。
 3. 切换「澄海工业设备」。确认函把编号和日期分成两段，规则没有成功配对。[查看人工发现漏检的案例](docs/images/manual.png)。
 
-演示从实际解析结果选取四组模拟数据，原文按文本重排，复核动作在浏览器中模拟。刷新即清空。完整服务支持文件上传、权限校验、持久化审批和报告签发。当前没有公开演示地址。[手动发布流程](.github/workflows/portfolio-demo.yml) 只打包四个演示文件，需在 GitHub Pages 启用 Actions 后手动运行。
+演示从实际解析结果选取四组模拟数据，原文按文本重排，复核动作在浏览器中模拟。刷新即清空。完整服务支持文件上传、权限校验、持久化审批和报告签发。[GitHub Pages 发布流程](.github/workflows/portfolio-demo.yml) 只打包四个静态演示文件。
 
 ## 实测表现
 
