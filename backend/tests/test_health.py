@@ -9,7 +9,9 @@ from app.main import app
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("STORAGE_BACKEND", "localfs")
+    monkeypatch.setenv("STORAGE_LOCAL_PATH", str(tmp_path / "storage"))
     monkeypatch.setenv("DEPLOY_MODE", "local")
     monkeypatch.setenv("JWT_SECRET", "test-secret-0123456789-0123456789")
     monkeypatch.setenv("ENCRYPTION_MASTER_KEY", base64.b64encode(bytes(range(32))).decode())

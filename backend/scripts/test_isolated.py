@@ -7,6 +7,7 @@ import subprocess
 import sys
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +40,7 @@ def main():
         env[key] = secrets.token_hex(20)
 
     with ExitStack() as stack:
+        env["STORAGE_LOCAL_PATH"] = stack.enter_context(TemporaryDirectory(prefix="sp-test-"))
 
         def launch(port, *args):
             cid = subprocess.check_output(
